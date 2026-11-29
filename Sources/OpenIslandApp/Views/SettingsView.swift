@@ -427,6 +427,7 @@ struct SetupSettingsPane: View {
     @State private var confirmingUninstallKimi = false
     @State private var confirmingUninstallGrok = false
     @State private var confirmingUninstallZcode = false
+    @State private var confirmingUninstallAntigravity = false
     @State private var confirmingUninstallPi = false
     @State private var confirmingUninstallOhMyPi = false
     @State private var confirmingUninstallHermes = false
@@ -632,6 +633,24 @@ struct SetupSettingsPane: View {
                     Button(lang.t("settings.general.cancel"), role: .cancel) {}
                 } message: {
                     Text("This will remove Open Island hooks from ~/.grok/hooks/open-island.json.")
+                }
+
+                hookRow(
+                    name: "Antigravity.app",
+                    installed: model.hooks.antigravityHooksInstalled,
+                    busy: model.hooks.isAntigravityHookSetupBusy,
+                    configLocationURL: model.hooks.antigravityHookConfigURL,
+                    installAction: { model.hooks.setAntigravityHookInstalled(true) },
+                    uninstallAction: { confirmingUninstallAntigravity = true }
+                )
+                .onAppear { model.hooks.refreshAntigravityHookStatus() }
+                .alert(lang.t("settings.general.uninstallConfirmTitle"), isPresented: $confirmingUninstallAntigravity) {
+                    Button(lang.t("settings.general.uninstallConfirmAction"), role: .destructive) {
+                        model.hooks.setAntigravityHookInstalled(false)
+                    }
+                    Button(lang.t("settings.general.cancel"), role: .cancel) {}
+                } message: {
+                    Text("This will remove Open Island's managed hook from ~/.gemini/config/hooks.json.")
                 }
 
                 hookRow(

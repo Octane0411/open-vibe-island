@@ -18,6 +18,7 @@ final class SessionDiscoveryCoordinator {
         var cursorRecordsNeedPrune: Bool
         var piRecords: [PiTrackedSessionRecord]
         var piRecordsNeedPrune: Bool
+        var antigravitySessions: Result<[AgentSession], any Error>
         var discoveredCodexRecords: [CodexTrackedSessionRecord]
         var discoveredClaudeSessions: [AgentSession]
         var hooksBinaryURL: URL?
@@ -57,6 +58,9 @@ final class SessionDiscoveryCoordinator {
     private let piSessionRegistry = PiSessionRegistry()
 
     @ObservationIgnored
+    private let antigravitySessionRegistry: AntigravitySessionRegistry
+
+    @ObservationIgnored
     let codexRolloutWatcher = CodexRolloutWatcher()
 
     @ObservationIgnored
@@ -79,6 +83,16 @@ final class SessionDiscoveryCoordinator {
 
     @ObservationIgnored
     private var piSessionPersistenceTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var antigravitySessionPersistenceTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var isAntigravityRegistryLoaded = false
+
+    init(antigravitySessionRegistry: AntigravitySessionRegistry = AntigravitySessionRegistry()) {
+        self.antigravitySessionRegistry = antigravitySessionRegistry
+    }
 
     private var state: SessionState {
         get { stateAccessor?() ?? SessionState() }
@@ -111,6 +125,9 @@ final class SessionDiscoveryCoordinator {
             $0.updatedAt >= cutoff && ($0.tool == .pi || $0.tool == .ohMyPi)
         }
 
+        let antigravitySessions = Result {
+            AntigravitySessionRegistry.recentSessions(in: try antigravitySessionRegistry.load())
+        }
         let discoveredCodex = codexRolloutDiscovery.discoverRecentSessions()
         let discoveredClaude = claudeTranscriptDiscovery.discoverRecentSessions()
 
@@ -125,6 +142,7 @@ final class SessionDiscoveryCoordinator {
             cursorRecordsNeedPrune: cursorRecords != allCursor,
             piRecords: piRecords,
             piRecordsNeedPrune: piRecords != allPi,
+            antigravitySessions: antigravitySessions,
             discoveredCodexRecords: discoveredCodex,
             discoveredClaudeSessions: discoveredClaude,
             hooksBinaryURL: HooksBinaryLocator.locate(
@@ -155,7 +173,7 @@ final class SessionDiscoveryCoordinator {
 
         // Restore persisted Codex sessions.
         if !payload.codexRecords.isEmpty {
-            state = SessionState(sessions: payload.codexRecords.map(\.restorableSession))
+            state = SessionState(sessions: mergeDiscoveredSessions(payload.codexRecords.map(\.restorableSession)))
             onStatusMessage?("Restored \(payload.codexRecords.count) recent Codex session(s) from local cache.")
         }
 
@@ -203,6 +221,23 @@ final class SessionDiscoveryCoordinator {
             state = SessionState(sessions: mergedSessions)
             scheduleClaudeSessionPersistence()
             onStatusMessage?("Discovered \(payload.discoveredClaudeSessions.count) recent Claude session(s) from local transcripts.")
+        }
+
+        switch payload.antigravitySessions {
+        case let .success(snapshots):
+            let missing = snapshots.filter { state.session(id: $0.id) == nil }
+            if !missing.isEmpty {
+                let restored = missing.map(AntigravitySessionRegistry.restorableSession)
+                state = SessionState(sessions: mergeDiscoveredSessions(restored))
+                onStatusMessage?("Restored \(restored.count) recent Antigravity session(s) from local registry.")
+            }
+            isAntigravityRegistryLoaded = true
+            scheduleAntigravitySessionPersistence()
+        case let .failure(error):
+            isAntigravityRegistryLoaded = false
+            let message = "Failed to read Antigravity session registry: \(error.localizedDescription)"
+            NSLog("[OpenIsland] %@", message)
+            onStatusMessage?(message)
         }
 
         // Sync rollout tracking with current sessions.
@@ -623,6 +658,16 @@ final class SessionDiscoveryCoordinator {
 
         cursorSessionPersistenceTask = Self.persistenceTask {
             try registry.save(records)
+        }
+    }
+
+    func scheduleAntigravitySessionPersistence() {
+        guard isAntigravityRegistryLoaded else { return }
+        antigravitySessionPersistenceTask?.cancel()
+        let sessions = AntigravitySessionRegistry.recentSessions(in: state.sessions)
+        let registry = antigravitySessionRegistry
+        antigravitySessionPersistenceTask = Self.persistenceTask {
+            try registry.save(sessions)
         }
     }
 

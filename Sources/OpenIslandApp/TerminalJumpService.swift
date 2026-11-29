@@ -84,6 +84,11 @@ struct TerminalJumpService {
             aliases: ["codex.app"]
         ),
         TerminalAppDescriptor(
+            displayName: AntigravityDesktop.appName,
+            bundleIdentifier: AntigravityDesktop.bundleIdentifier,
+            aliases: ["antigravity.app"]
+        ),
+        TerminalAppDescriptor(
             displayName: "OpenCode.app",
             bundleIdentifier: "ai.opencode.desktop",
             aliases: ["opencode.app", "opencode desktop"]
@@ -369,6 +374,9 @@ struct TerminalJumpService {
 
         if let descriptor {
             switch resolvedBundleIdentifier ?? descriptor.bundleIdentifier {
+            case AntigravityDesktop.bundleIdentifier:
+                try openAction(["-b", AntigravityDesktop.bundleIdentifier])
+                return "Activated Antigravity.app."
             case "ai.opencode.desktop":
                 try openAction(["-b", "ai.opencode.desktop"])
                 return "Activated OpenCode.app."

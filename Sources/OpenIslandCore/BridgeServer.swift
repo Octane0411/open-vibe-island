@@ -66,7 +66,18 @@ public final class BridgeServer: @unchecked Sendable {
         let payload: CursorHookPayload
     }
 
+    private struct AntigravityReplyRequest: Sendable {
+        let token: UUID
+        let payload: AntigravityHookPayload
+        let metadata: AntigravitySessionMetadata
+        let correlation: AntigravityReplyReader.Correlation
+        let completesTurn: Bool
+        let stoppedAt: Date
+    }
+
     private let socketURL: URL
+    private let antigravityDesktopDirectory: URL
+    private var pendingAntigravityReplies: [String: UUID] = [:]
     private let queue = DispatchQueue(label: "app.openisland.bridge.server")
     private let queueKey = DispatchSpecificKey<Void>()
 
@@ -92,9 +103,11 @@ public final class BridgeServer: @unchecked Sendable {
     private var localState = SessionState()
 
     public init(
-        socketURL: URL = BridgeSocketLocation.defaultURL
+        socketURL: URL = BridgeSocketLocation.defaultURL,
+        antigravityDesktopDirectory: URL = AntigravityDesktop.dataDirectory()
     ) {
         self.socketURL = socketURL
+        self.antigravityDesktopDirectory = antigravityDesktopDirectory
         queue.setSpecific(key: queueKey, value: ())
     }
 
@@ -111,13 +124,11 @@ public final class BridgeServer: @unchecked Sendable {
         let primaryListener = try bindListener(at: socketURL)
         listeners.append(primaryListener)
 
-        // Also listen on the legacy /tmp path so that older hook binaries
-        // (from already-running Claude Code sessions) can still connect.
-        let legacyURL = BridgeSocketLocation.legacyURL
-        if legacyURL != socketURL {
-            if let legacyListener = try? bindListener(at: legacyURL) {
-                listeners.append(legacyListener)
-            }
+        // Older hook binaries still use the legacy path. A server with a
+        // custom socket is isolated from the running app and must not take it.
+        if socketURL == BridgeSocketLocation.defaultURL,
+           let legacyListener = try? bindListener(at: BridgeSocketLocation.legacyURL) {
+            listeners.append(legacyListener)
         }
     }
 
@@ -196,6 +207,7 @@ public final class BridgeServer: @unchecked Sendable {
         pendingTaskCreations.removeAll()
         pendingOpenCodeInteractions.removeAll()
         pendingCursorInteractions.removeAll()
+        pendingAntigravityReplies.removeAll()
 
         let activeConnections = Array(clients.values)
         activeConnections.forEach { $0.readSource.cancel() }
@@ -481,6 +493,10 @@ public final class BridgeServer: @unchecked Sendable {
 
         case let .processGeminiHook(payload):
             handleGeminiHook(payload, from: clientID)
+
+        case let .processAntigravityHook(payload):
+            handleAntigravityHook(payload)
+            send(.response(.acknowledged), to: clientID)
 
         case let .processGrokHook(payload):
             handleGrokHook(payload, from: clientID)
@@ -1454,6 +1470,206 @@ public final class BridgeServer: @unchecked Sendable {
                 )
             )
             send(.response(.acknowledged), to: clientID)
+        }
+    }
+
+    private func handleAntigravityHook(_ payload: AntigravityHookPayload) {
+        let id = payload.sessionID
+        let session = localState.session(id: id)
+        let now = Date.now
+        let isStop = payload.event == .stop
+        let finished = isStop && payload.fullyIdle == true
+        let completedCard = session?.phase == .completed && session?.isSessionEnded != true
+            && session?.summary != AntigravityDesktop.disconnectedSummary
+        let previous = session?.antigravityMetadata
+        var turn = previous?.turn ?? AntigravityTurnState()
+        if completedCard, turn.completedAt == nil {
+            turn.completedAt = session?.updatedAt
+        }
+
+        var metadata = payload.metadata ?? AntigravitySessionMetadata()
+        let promptChanged = metadata.lastUserPrompt.map { newPrompt in
+            previous?.lastUserPrompt.map { $0 != newPrompt } ?? false
+        } ?? false
+
+        if isStop {
+            guard payload.fullyIdle != nil else { return }
+            let lastExecution = turn.completedExecutionNumber
+            let sequenceNeedsConfirmation = payload.executionNumber.flatMap { execution in
+                lastExecution.map { execution <= $0 }
+            } ?? false
+            let hasNewExecution = payload.executionNumber != nil && lastExecution != nil && !sequenceNeedsConfirmation
+            if sequenceNeedsConfirmation || (completedCard && !hasNewExecution && !promptChanged) {
+                // A missing or reused execution number needs transcript evidence
+                // before it is safe to settle another turn.
+                if finished, payload.canReadCompletedReply, pendingAntigravityReplies[id] == nil {
+                    metadata.lastUserPrompt = metadata.lastUserPrompt ?? previous?.lastUserPrompt
+                    metadata.turn = turn
+                    scheduleAntigravityReply(
+                        for: payload, metadata: metadata, turn: turn, completesTurn: true, stoppedAt: now
+                    )
+                }
+                return
+            }
+        } else {
+            pendingAntigravityReplies.removeValue(forKey: id)
+            if completedCard || session?.isSessionEnded == true || promptChanged || turn.startedAt == nil {
+                turn.startedAt = now
+            }
+        }
+
+        metadata.replyPreview = nil
+        metadata.lastUserPrompt = metadata.lastUserPrompt ?? previous?.lastUserPrompt
+        metadata.turn = turn
+        if !finished, !promptChanged, session?.phase == .running, metadata.recentToolNames == nil {
+            metadata.recentToolNames = previous?.recentToolNames
+            metadata.recentToolDetail = previous?.recentToolDetail
+        }
+
+        let summary = isStop && !finished
+            ? "Antigravity has background work."
+            : "Antigravity is working."
+        if session == nil || session?.isSessionEnded == true {
+            emit(.sessionStarted(SessionStarted(
+                sessionID: id,
+                title: payload.workspaceName,
+                tool: .antigravity,
+                origin: .live,
+                initialPhase: .running,
+                summary: summary,
+                timestamp: now,
+                jumpTarget: payload.jumpTarget,
+                antigravityMetadata: metadata
+            )))
+        } else {
+            updateAntigravityJumpTarget(payload, session: session, at: now)
+            if !finished {
+                emit(.activityUpdated(SessionActivityUpdated(
+                    sessionID: id,
+                    summary: summary,
+                    phase: .running,
+                    timestamp: now,
+                    antigravityMetadata: metadata
+                )))
+            }
+        }
+
+        if finished {
+            pendingAntigravityReplies.removeValue(forKey: id)
+            completeAntigravityTurn(payload, metadata: metadata, at: now)
+            if payload.canReadCompletedReply {
+                scheduleAntigravityReply(
+                    for: payload, metadata: metadata, turn: turn, completesTurn: false, stoppedAt: now
+                )
+            }
+        }
+    }
+
+    private func updateAntigravityJumpTarget(
+        _ payload: AntigravityHookPayload, session: AgentSession?, at timestamp: Date
+    ) {
+        guard let workingDirectory = payload.workingDirectory,
+              workingDirectory != session?.jumpTarget?.workingDirectory else { return }
+        emit(.jumpTargetUpdated(JumpTargetUpdated(
+            sessionID: payload.sessionID, jumpTarget: payload.jumpTarget, timestamp: timestamp
+        )))
+    }
+
+    private func completeAntigravityTurn(
+        _ payload: AntigravityHookPayload,
+        metadata: AntigravitySessionMetadata,
+        replyStepIndex: Int? = nil,
+        at timestamp: Date
+    ) {
+        var completed = metadata
+        var turn = completed.turn ?? AntigravityTurnState()
+        turn.startedAt = nil
+        turn.completedAt = timestamp
+        turn.completedExecutionNumber = payload.executionNumber ?? turn.completedExecutionNumber
+        turn.completedReplyStepIndex = replyStepIndex
+        completed.turn = turn
+        emit(.sessionCompleted(SessionCompleted(
+            sessionID: payload.sessionID,
+            summary: payload.completionSummary,
+            timestamp: timestamp,
+            antigravityMetadata: completed
+        )))
+    }
+
+    private func scheduleAntigravityReply(
+        for payload: AntigravityHookPayload,
+        metadata: AntigravitySessionMetadata,
+        turn: AntigravityTurnState,
+        completesTurn: Bool,
+        stoppedAt: Date
+    ) {
+        var correlation = AntigravityReplyReader.Correlation(
+            startedAt: turn.startedAt,
+            previousCompletion: turn.completedAt,
+            previousReplyStepIndex: turn.completedReplyStepIndex
+        )
+        if turn.startedAt == nil, turn.completedAt == nil, turn.completedReplyStepIndex == nil {
+            // After a missed start with no history, a matching prompt alone
+            // cannot distinguish a finished old turn from this one.
+            correlation.replyAlreadyOnDisk = AntigravityReplyReader.reply(
+                desktopDirectory: antigravityDesktopDirectory,
+                conversationID: payload.conversationID,
+                expectedPrompt: metadata.lastUserPrompt,
+                startedAt: nil
+            )
+        }
+        let request = AntigravityReplyRequest(
+            token: UUID(), payload: payload, metadata: metadata, correlation: correlation,
+            completesTurn: completesTurn, stoppedAt: stoppedAt
+        )
+        pendingAntigravityReplies[payload.sessionID] = request.token
+        refreshAntigravityReply(request, delays: [0.2, 0.5, 1, 2, 4, 5][...])
+    }
+
+    private func refreshAntigravityReply(_ request: AntigravityReplyRequest, delays: ArraySlice<TimeInterval>) {
+        let id = request.payload.sessionID
+        guard let delay = delays.first else {
+            pendingAntigravityReplies.removeValue(forKey: id)
+            return
+        }
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.pendingAntigravityReplies[id] == request.token else { return }
+            guard let session = self.localState.session(id: id), !session.isSessionEnded,
+                  (request.completesTurn || session.phase == .completed),
+                  let reply = AntigravityReplyReader.reply(
+                      desktopDirectory: self.antigravityDesktopDirectory,
+                      conversationID: request.payload.conversationID,
+                      expectedPrompt: request.metadata.lastUserPrompt,
+                      startedAt: request.correlation.startedAt
+                  ), request.correlation.accepts(reply) else {
+                self.refreshAntigravityReply(request, delays: delays.dropFirst())
+                return
+            }
+
+            self.pendingAntigravityReplies.removeValue(forKey: id)
+            var metadata = request.completesTurn ? request.metadata : AntigravitySessionMetadata()
+            var turn = request.completesTurn ? metadata.turn : session.antigravityMetadata?.turn
+            if let step = reply.stepIndex {
+                if turn == nil { turn = AntigravityTurnState() }
+                turn?.completedReplyStepIndex = step
+            }
+            metadata.turn = turn
+            metadata.replyPreview = reply.text
+
+            if request.completesTurn {
+                self.updateAntigravityJumpTarget(request.payload, session: session, at: request.stoppedAt)
+                self.completeAntigravityTurn(
+                    request.payload, metadata: metadata, replyStepIndex: reply.stepIndex, at: request.stoppedAt
+                )
+            } else {
+                self.emit(.activityUpdated(SessionActivityUpdated(
+                    sessionID: id,
+                    summary: session.summary,
+                    phase: .completed,
+                    timestamp: session.updatedAt,
+                    antigravityMetadata: metadata
+                )))
+            }
         }
     }
 

@@ -89,6 +89,7 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
     case processOpenCodeHook(OpenCodeHookPayload)
     case processCursorHook(CursorHookPayload)
     case processGeminiHook(GeminiHookPayload)
+    case processAntigravityHook(AntigravityHookPayload)
     case processGrokHook(GrokHookPayload)
     case processPiHook(PiHookPayload)
     case processHermesHook(HermesHookPayload)
@@ -105,6 +106,7 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
         case openCodeHook
         case cursorHook
         case geminiHook
+        case antigravityHook
         case grokHook
         case piHook
         case hermesHook
@@ -120,6 +122,7 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
         case processOpenCodeHook
         case processCursorHook
         case processGeminiHook
+        case processAntigravityHook
         case processGrokHook
         case processPiHook
         case processHermesHook
@@ -157,6 +160,8 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
             self = .processCursorHook(try container.decode(CursorHookPayload.self, forKey: .cursorHook))
         case .processGeminiHook:
             self = .processGeminiHook(try container.decode(GeminiHookPayload.self, forKey: .geminiHook))
+        case .processAntigravityHook:
+            self = .processAntigravityHook(try container.decode(AntigravityHookPayload.self, forKey: .antigravityHook))
         case .processGrokHook:
             self = .processGrokHook(try container.decode(GrokHookPayload.self, forKey: .grokHook))
         case .processPiHook:
@@ -200,6 +205,9 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
         case let .processGeminiHook(payload):
             try container.encode(CommandType.processGeminiHook, forKey: .type)
             try container.encode(payload, forKey: .geminiHook)
+        case let .processAntigravityHook(payload):
+            try container.encode(CommandType.processAntigravityHook, forKey: .type)
+            try container.encode(payload, forKey: .antigravityHook)
         case let .processGrokHook(payload):
             try container.encode(CommandType.processGrokHook, forKey: .type)
             try container.encode(payload, forKey: .grokHook)
