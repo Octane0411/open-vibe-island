@@ -355,12 +355,13 @@ It delegates approval to Antigravity's normal policy.
 | `Stop` with `fullyIdle: false` | Running while background work continues |
 | `Stop` with `fullyIdle: true` | Completed |
 
-Completion is reconciled using the Stop execution number when available and
-the transcript position or timing of the turn. The local bridge retries up to
-256 KiB of the current desktop conversation's transcript after completion, so
-late replies can appear once they are written. A repeated prompt by itself
-does not identify a reply. Internal thinking and tool output stay outside the
-preview.
+Open Island matches Stop events to the active turn using the execution number
+and observed prompt changes. It keeps the current state when a Stop could
+belong to an earlier turn. For a matched completion, the local bridge reads up
+to 256 KiB of the current desktop transcript and retries if the reply has not
+been written yet. It uses the model invocation's trajectory position, the last
+confirmed reply position and transcript timestamps to select a reply. Internal
+thinking and tool output stay outside the preview.
 
 The helper has a short local socket timeout and returns a pass-through response
 even when Open Island is unavailable. Clicking a session brings Antigravity.app

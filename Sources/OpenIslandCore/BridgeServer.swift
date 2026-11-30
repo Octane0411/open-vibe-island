@@ -68,11 +68,9 @@ public final class BridgeServer: @unchecked Sendable {
 
     private struct AntigravityReplyRequest: Sendable {
         let token: UUID
-        let payload: AntigravityHookPayload
-        let metadata: AntigravitySessionMetadata
+        let conversationID: UUID
+        let expectedPrompt: String?
         let correlation: AntigravityReplyReader.Correlation
-        let completesTurn: Bool
-        let stoppedAt: Date
     }
 
     private let socketURL: URL
@@ -1492,30 +1490,27 @@ public final class BridgeServer: @unchecked Sendable {
             previous?.lastUserPrompt.map { $0 != newPrompt } ?? false
         } ?? false
 
+        if completedCard, turn.completedPrompt == nil {
+            turn.completedPrompt = previous?.lastUserPrompt
+        }
         if isStop {
-            guard payload.fullyIdle != nil else { return }
-            let lastExecution = turn.completedExecutionNumber
-            let sequenceNeedsConfirmation = payload.executionNumber.flatMap { execution in
-                lastExecution.map { execution <= $0 }
-            } ?? false
-            let hasNewExecution = payload.executionNumber != nil && lastExecution != nil && !sequenceNeedsConfirmation
-            if sequenceNeedsConfirmation || (completedCard && !hasNewExecution && !promptChanged) {
-                // A missing or reused execution number needs transcript evidence
-                // before it is safe to settle another turn.
-                if finished, payload.canReadCompletedReply, pendingAntigravityReplies[id] == nil {
-                    metadata.lastUserPrompt = metadata.lastUserPrompt ?? previous?.lastUserPrompt
-                    metadata.turn = turn
-                    scheduleAntigravityReply(
-                        for: payload, metadata: metadata, turn: turn, completesTurn: true, stoppedAt: now
-                    )
-                }
-                return
+            guard payload.fullyIdle != nil,
+                  antigravityStopMatchesTurn(
+                      payload, turn: turn, completedCard: completedCard,
+                      currentPrompt: previous?.lastUserPrompt, incomingPrompt: metadata.lastUserPrompt
+                  ) else { return }
+            if !finished, let execution = payload.executionNumber {
+                turn.activeExecutionNumber = execution
             }
         } else {
             pendingAntigravityReplies.removeValue(forKey: id)
             if completedCard || session?.isSessionEnded == true || promptChanged || turn.startedAt == nil {
                 turn.startedAt = now
+                turn.activeExecutionNumber = nil
+                turn.firstReplyStepIndex = nil
             }
+            turn.activeExecutionNumber = payload.executionNumber ?? turn.activeExecutionNumber
+            turn.firstReplyStepIndex = turn.firstReplyStepIndex ?? payload.firstReplyStepIndex
         }
 
         metadata.replyPreview = nil
@@ -1556,13 +1551,53 @@ public final class BridgeServer: @unchecked Sendable {
 
         if finished {
             pendingAntigravityReplies.removeValue(forKey: id)
-            completeAntigravityTurn(payload, metadata: metadata, at: now)
+            let completionID = UUID()
+            completeAntigravityTurn(payload, metadata: metadata, completionID: completionID, at: now)
             if payload.canReadCompletedReply {
                 scheduleAntigravityReply(
-                    for: payload, metadata: metadata, turn: turn, completesTurn: false, stoppedAt: now
+                    for: payload, metadata: metadata, turn: turn, completionID: completionID, stoppedAt: now
                 )
             }
         }
+    }
+
+    private func antigravityStopMatchesTurn(
+        _ payload: AntigravityHookPayload,
+        turn: AntigravityTurnState,
+        completedCard: Bool,
+        currentPrompt: String?,
+        incomingPrompt: String?
+    ) -> Bool {
+        if turn.startedAt != nil, let incomingPrompt, let currentPrompt, incomingPrompt != currentPrompt {
+            return false
+        }
+
+        let matchesNewPrompt = incomingPrompt.map { prompt in
+            guard let completedPrompt = turn.completedPrompt, prompt != completedPrompt else { return false }
+            return turn.startedAt != nil && prompt == currentPrompt
+        } ?? false
+
+        if let active = turn.activeExecutionNumber, let incoming = payload.executionNumber {
+            guard active == incoming else { return false }
+            return turn.completedExecutionNumber != incoming || matchesNewPrompt
+        }
+
+        if let incoming = payload.executionNumber, let completed = turn.completedExecutionNumber {
+            return incoming > completed || (incoming == completed && matchesNewPrompt)
+        }
+
+        if completedCard {
+            // A Stop without an execution number can still report a different
+            // prompt from the last completed card when the start was missed.
+            return incomingPrompt.map { $0 != turn.completedPrompt } == true && turn.completedPrompt != nil
+        }
+
+        // A transcript can tie a reply to a turn. It cannot prove that an
+        // uncorrelated idle Stop belongs to the turn that produced the reply.
+        if turn.completedAt != nil {
+            return matchesNewPrompt
+        }
+        return true
     }
 
     private func updateAntigravityJumpTarget(
@@ -1578,15 +1613,20 @@ public final class BridgeServer: @unchecked Sendable {
     private func completeAntigravityTurn(
         _ payload: AntigravityHookPayload,
         metadata: AntigravitySessionMetadata,
-        replyStepIndex: Int? = nil,
+        completionID: UUID,
         at timestamp: Date
     ) {
         var completed = metadata
         var turn = completed.turn ?? AntigravityTurnState()
+        turn.lastConfirmedReplyStepIndex = turn.confirmedReplyStepIndex
         turn.startedAt = nil
+        turn.firstReplyStepIndex = nil
         turn.completedAt = timestamp
-        turn.completedExecutionNumber = payload.executionNumber ?? turn.completedExecutionNumber
-        turn.completedReplyStepIndex = replyStepIndex
+        turn.completedTurnID = completionID
+        turn.completedExecutionNumber = payload.executionNumber ?? turn.activeExecutionNumber ?? turn.completedExecutionNumber
+        turn.activeExecutionNumber = nil
+        turn.completedPrompt = completed.lastUserPrompt
+        turn.completedReplyStepIndex = nil
         completed.turn = turn
         emit(.sessionCompleted(SessionCompleted(
             sessionID: payload.sessionID,
@@ -1600,17 +1640,18 @@ public final class BridgeServer: @unchecked Sendable {
         for payload: AntigravityHookPayload,
         metadata: AntigravitySessionMetadata,
         turn: AntigravityTurnState,
-        completesTurn: Bool,
+        completionID: UUID,
         stoppedAt: Date
     ) {
         var correlation = AntigravityReplyReader.Correlation(
             startedAt: turn.startedAt,
+            firstReplyStepIndex: turn.firstReplyStepIndex,
             previousCompletion: turn.completedAt,
-            previousReplyStepIndex: turn.completedReplyStepIndex
+            lastConfirmedReplyStepIndex: turn.confirmedReplyStepIndex,
+            previousTurnHadReply: turn.completedReplyStepIndex != nil,
+            stopReceivedAt: stoppedAt
         )
-        if turn.startedAt == nil, turn.completedAt == nil, turn.completedReplyStepIndex == nil {
-            // After a missed start with no history, a matching prompt alone
-            // cannot distinguish a finished old turn from this one.
+        if turn.startedAt == nil, turn.completedAt == nil, turn.confirmedReplyStepIndex == nil {
             correlation.replyAlreadyOnDisk = AntigravityReplyReader.reply(
                 desktopDirectory: antigravityDesktopDirectory,
                 conversationID: payload.conversationID,
@@ -1619,15 +1660,16 @@ public final class BridgeServer: @unchecked Sendable {
             )
         }
         let request = AntigravityReplyRequest(
-            token: UUID(), payload: payload, metadata: metadata, correlation: correlation,
-            completesTurn: completesTurn, stoppedAt: stoppedAt
+            token: completionID, conversationID: payload.conversationID,
+            expectedPrompt: metadata.lastUserPrompt, correlation: correlation
         )
         pendingAntigravityReplies[payload.sessionID] = request.token
-        refreshAntigravityReply(request, delays: [0.2, 0.5, 1, 2, 4, 5][...])
+        refreshAntigravityReply(request, sessionID: payload.sessionID, delays: [0.2, 0.5, 1, 2, 4, 5][...])
     }
 
-    private func refreshAntigravityReply(_ request: AntigravityReplyRequest, delays: ArraySlice<TimeInterval>) {
-        let id = request.payload.sessionID
+    private func refreshAntigravityReply(
+        _ request: AntigravityReplyRequest, sessionID id: String, delays: ArraySlice<TimeInterval>
+    ) {
         guard let delay = delays.first else {
             pendingAntigravityReplies.removeValue(forKey: id)
             return
@@ -1635,41 +1677,32 @@ public final class BridgeServer: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.pendingAntigravityReplies[id] == request.token else { return }
             guard let session = self.localState.session(id: id), !session.isSessionEnded,
-                  (request.completesTurn || session.phase == .completed),
+                  session.phase == .completed,
+                  var turn = session.antigravityMetadata?.turn, turn.completedTurnID == request.token,
                   let reply = AntigravityReplyReader.reply(
                       desktopDirectory: self.antigravityDesktopDirectory,
-                      conversationID: request.payload.conversationID,
-                      expectedPrompt: request.metadata.lastUserPrompt,
+                      conversationID: request.conversationID,
+                      expectedPrompt: request.expectedPrompt,
                       startedAt: request.correlation.startedAt
                   ), request.correlation.accepts(reply) else {
-                self.refreshAntigravityReply(request, delays: delays.dropFirst())
+                self.refreshAntigravityReply(request, sessionID: id, delays: delays.dropFirst())
                 return
             }
 
             self.pendingAntigravityReplies.removeValue(forKey: id)
-            var metadata = request.completesTurn ? request.metadata : AntigravitySessionMetadata()
-            var turn = request.completesTurn ? metadata.turn : session.antigravityMetadata?.turn
             if let step = reply.stepIndex {
-                if turn == nil { turn = AntigravityTurnState() }
-                turn?.completedReplyStepIndex = step
+                turn.completedReplyStepIndex = step
+                turn.lastConfirmedReplyStepIndex = step
             }
+            var metadata = AntigravitySessionMetadata(replyPreview: reply.text)
             metadata.turn = turn
-            metadata.replyPreview = reply.text
-
-            if request.completesTurn {
-                self.updateAntigravityJumpTarget(request.payload, session: session, at: request.stoppedAt)
-                self.completeAntigravityTurn(
-                    request.payload, metadata: metadata, replyStepIndex: reply.stepIndex, at: request.stoppedAt
-                )
-            } else {
-                self.emit(.activityUpdated(SessionActivityUpdated(
-                    sessionID: id,
-                    summary: session.summary,
-                    phase: .completed,
-                    timestamp: session.updatedAt,
-                    antigravityMetadata: metadata
-                )))
-            }
+            self.emit(.activityUpdated(SessionActivityUpdated(
+                sessionID: id,
+                summary: session.summary,
+                phase: .completed,
+                timestamp: session.updatedAt,
+                antigravityMetadata: metadata
+            )))
         }
     }
 

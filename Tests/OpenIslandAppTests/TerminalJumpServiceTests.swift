@@ -148,6 +148,20 @@ struct TerminalJumpServiceTests {
     }
 
     @Test
+    func zellijFallbackChoosesATerminalWhenAntigravityIsRunning() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            appRunningChecker: {
+                $0 == AntigravityDesktop.bundleIdentifier || $0 == "fun.tw93.kaku"
+            },
+            openAction: { openedArguments.values.append($0) }
+        )
+
+        _ = try service.jump(to: JumpTarget(terminalApp: "Zellij", workspaceName: "project", paneTitle: "zellij"))
+        #expect(openedArguments.values == [["-b", "fun.tw93.kaku"]])
+    }
+
+    @Test
     func cursorJumpActivatesRunningAppWithoutWorkspaceReuse() throws {
         let openedArguments = OpenedArgumentsBox()
         let service = TerminalJumpService(

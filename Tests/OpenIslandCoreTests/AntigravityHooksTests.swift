@@ -50,7 +50,7 @@ struct AntigravityHooksTests {
         defer { server.stop() }
 
         let id = "antigravity:\(conversationID)"
-        _ = try runHook(.preInvocation, prompt: "Find games", socketURL: socketURL)
+        _ = try runHook(.preInvocation, initialNumSteps: 3, prompt: "Find games", socketURL: socketURL)
         let toolOutput = try runHook(
             .preToolUse, prompt: "Find games", toolName: "search_web",
             query: "popular  co-op games", socketURL: socketURL
@@ -75,6 +75,7 @@ struct AntigravityHooksTests {
             "source": "MODEL",
             "status": "DONE",
             "created_at": ISO8601DateFormatter().string(from: .now),
+            "step_index": 5,
             "content": "Final reply.\nMore detail.",
             "thinking": "internal thought",
         ])
@@ -209,6 +210,14 @@ struct AntigravityHooksTests {
         let next = try #require(server.sessionStateSnapshotForTests().session(id: id))
         #expect(next.antigravityMetadata?.turn?.completedExecutionNumber == 2)
         #expect(next.antigravityMetadata?.replyPreview == nil)
+        // Simulate the app feeding a bridged snapshot back to the server.
+        // The reply retry must survive timestamp precision changes in transit.
+        let encode = JSONEncoder()
+        encode.dateEncodingStrategy = .millisecondsSince1970
+        let decode = JSONDecoder()
+        decode.dateDecodingStrategy = .millisecondsSince1970
+        let bridged = try decode.decode(AgentSession.self, from: encode.encode(next))
+        server.updateStateSnapshot(SessionState(sessions: [bridged]))
         try await Task.sleep(for: .milliseconds(350))
         #expect(server.sessionStateSnapshotForTests().session(id: id)?.antigravityMetadata?.replyPreview == nil)
 
@@ -237,6 +246,151 @@ struct AntigravityHooksTests {
         #expect(server.sessionStateSnapshotForTests().session(id: id)?.antigravityMetadata?.replyPreview == nil)
         try writeNextReply(in: fixture.transcript)
         try await waitForReply("New reply", sessionID: id, server: server)
+    }
+
+    @Test
+    func aDelayedStopCannotFinishAnActiveTurnWithTheSamePrompt() async throws {
+        let fixture = try makeReplyFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL, antigravityDesktopDirectory: fixture.desktop)
+        try server.start()
+        defer { server.stop() }
+        let id = restoreCompletedCard(on: server)
+
+        _ = try runHook(.preInvocation, initialNumSteps: 4, prompt: "Continue", socketURL: socketURL)
+        try writeNextReply(in: fixture.transcript)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 5, prompt: "Continue", socketURL: socketURL)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
+
+        _ = try runHook(.stop, fullyIdle: false, executionNumber: 6, prompt: "Continue", socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.summary == "Antigravity has background work.")
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 5, prompt: "Continue", socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
+
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 6, prompt: "Continue", socketURL: socketURL)
+        try await waitForReply("New reply", sessionID: id, server: server)
+    }
+
+    @Test
+    func aReusedExecutionNumberCanReportBackgroundWorkAndThenSettleAConfirmedFailure() throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+        let id = restoreCompletedCard(on: server)
+        let prompt = "A different request"
+
+        _ = try runHook(.preInvocation, prompt: prompt, socketURL: socketURL)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 5, terminationReason: "error",
+                        prompt: "Continue", socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
+        _ = try runHook(.stop, fullyIdle: false, executionNumber: 5, prompt: prompt, socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.summary == "Antigravity has background work.")
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 5, terminationReason: "max_steps_exceeded",
+                        prompt: prompt, socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.summary == "Antigravity reached its step limit.")
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .completed)
+    }
+
+    @Test
+    func backgroundWorkCanResumeARestoredCardWhenTheStopIdentifiesANewTurn() throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+        let id = restoreCompletedCard(on: server)
+        _ = try runHook(.stop, fullyIdle: false, executionNumber: 5, prompt: "Continue", socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .completed)
+        _ = try runHook(.stop, fullyIdle: false, prompt: "A different request", socketURL: socketURL)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.summary == "Antigravity has background work.")
+    }
+
+    @Test
+    func incompleteReadKeepsTheConfirmedIndexAndRejectsThePreviousTurnsDelayedReply() async throws {
+        let fixture = try makeReplyFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL, antigravityDesktopDirectory: fixture.desktop)
+        try server.start()
+        defer { server.stop() }
+        let id = restoreCompletedCard(on: server)
+
+        _ = try runHook(.preInvocation, initialNumSteps: 4, prompt: "Continue", socketURL: socketURL)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 6, prompt: "Continue", socketURL: socketURL)
+        let firstStop = try #require(server.sessionStateSnapshotForTests().session(id: id)?.antigravityMetadata?.turn)
+        #expect(firstStop.completedReplyStepIndex == nil)
+        #expect(firstStop.confirmedReplyStepIndex == 2)
+
+        _ = try runHook(.preInvocation, initialNumSteps: 6, prompt: "Continue", socketURL: socketURL)
+        try writeNextReply(in: fixture.transcript)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 7, prompt: "Continue", socketURL: socketURL)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.antigravityMetadata?.replyPreview == nil)
+
+        let log = try String(contentsOf: fixture.transcript, encoding: .utf8)
+        let current = """
+        {"type":"USER_INPUT","step_index":5,"content":"Continue"}
+        {"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":6,"content":"Current reply"}
+
+        """
+        try (log + current).write(to: fixture.transcript, atomically: true, encoding: .utf8)
+        try await waitForReply("Current reply", sessionID: id, server: server)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.antigravityMetadata?.turn?.confirmedReplyStepIndex == 6)
+    }
+
+    @Test
+    func aReplyWrittenBeforeTheFirstStopCanBeRecoveredWhenItsTimestampMatches() async throws {
+        let fixture = try makeReplyFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL, antigravityDesktopDirectory: fixture.desktop)
+        try server.start()
+        defer { server.stop() }
+        let clock = ISO8601DateFormatter()
+        clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let user = #"{"type":"USER_INPUT","step_index":3,"content":"A new prompt"}"#
+        let answer = try JSONSerialization.data(withJSONObject: [
+            "type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE",
+            "step_index": 4, "created_at": clock.string(from: .now), "content": "Already on disk",
+        ])
+        let existing = try String(contentsOf: fixture.transcript, encoding: .utf8)
+        try (existing + user + "\n" + String(decoding: answer, as: UTF8.self) + "\n")
+            .write(to: fixture.transcript, atomically: true, encoding: .utf8)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 6, prompt: "A new prompt", socketURL: socketURL)
+        try await waitForReply("Already on disk", sessionID: "antigravity:\(conversationID)", server: server)
+    }
+
+    @Test
+    func wholeSecondTimestampAloneDoesNotSeparateTwoTurns() {
+        let previousCompletion = Date(timeIntervalSince1970: 100.9)
+        let newStart = Date(timeIntervalSince1970: 101.5)
+        let rounded = Date(timeIntervalSince1970: 101)
+        var correlation = AntigravityReplyReader.Correlation(
+            startedAt: newStart, previousCompletion: previousCompletion,
+            previousTurnHadReply: false, stopReceivedAt: newStart.addingTimeInterval(1)
+        )
+        let candidate = AntigravityReplyReader.Reply(text: "Reply", stepIndex: 12, createdAt: rounded)
+        #expect(!correlation.accepts(candidate))
+        correlation.firstReplyStepIndex = 12
+        #expect(correlation.accepts(candidate))
+    }
+
+    private func restoreCompletedCard(on server: BridgeServer) -> String {
+        let id = "antigravity:\(conversationID)"
+        let oldTime = Date(timeIntervalSince1970: 1_700_000_002)
+        var metadata = AntigravitySessionMetadata(lastUserPrompt: "Continue", replyPreview: "Previous reply")
+        metadata.turn = AntigravityTurnState(
+            completedAt: oldTime, completedExecutionNumber: 5, completedReplyStepIndex: 2
+        )
+        let snapshot = AgentSession(
+            id: id, title: "project", tool: .antigravity, origin: .live, phase: .completed,
+            summary: AntigravityDesktop.completedTurnSummary, updatedAt: oldTime, antigravityMetadata: metadata
+        )
+        server.updateStateSnapshot(SessionState(sessions: [AntigravitySessionRegistry.restorableSession(snapshot)]))
+        return id
     }
 
     private func makeReplyFixture() throws -> (home: URL, desktop: URL, transcript: URL) {
@@ -336,7 +490,7 @@ struct AntigravityHooksTests {
 
         let missing = dir.appendingPathComponent("missing")
         #expect(throws: (any Error).self) {
-            try ManagedHooksBinary.install(from: missing, to: installed)
+            try manager.updateIfNeeded(hooksBinaryURL: missing)
         }
         #expect(try Data(contentsOf: installed) == Data("first".utf8))
 
@@ -382,6 +536,8 @@ struct AntigravityHooksTests {
         _ event: AntigravityHookEvent,
         fullyIdle: Bool? = nil,
         executionNumber: Int? = nil,
+        initialNumSteps: Int? = nil,
+        terminationReason: String = "model_stop",
         prompt: String? = nil,
         modelName: String? = nil,
         toolName: String? = nil,
@@ -395,6 +551,7 @@ struct AntigravityHooksTests {
             "transcriptPath": "~/.gemini/antigravity/brain/example/logs/transcript.jsonl",
         ]
         fixture["executionNum"] = executionNumber
+        fixture["initialNumSteps"] = initialNumSteps
         fixture["lastUserInput"] = prompt
         fixture["modelName"] = modelName
         if let toolName {
@@ -403,7 +560,7 @@ struct AntigravityHooksTests {
         }
         if let fullyIdle {
             fixture["fullyIdle"] = fullyIdle
-            fixture["terminationReason"] = "model_stop"
+            fixture["terminationReason"] = terminationReason
         }
 
         let process = Process()

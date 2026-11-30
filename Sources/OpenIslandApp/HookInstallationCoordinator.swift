@@ -766,6 +766,7 @@ final class HookInstallationCoordinator {
 
     /// Awaitable versions of refresh for use in startup flow to avoid race conditions.
     func refreshAllHookStatusAndWait() async {
+        refreshAntigravityHookStatus()
         await withTaskGroup(of: Void.self) { group in
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }

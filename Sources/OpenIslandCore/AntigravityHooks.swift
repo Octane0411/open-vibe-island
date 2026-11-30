@@ -32,6 +32,15 @@ package struct AntigravityTurnState: Codable, Equatable, Sendable {
     package var completedAt: Date?
     var completedExecutionNumber: Int?
     var completedReplyStepIndex: Int?
+    var activeExecutionNumber: Int?
+    var firstReplyStepIndex: Int?
+    var completedPrompt: String?
+    var lastConfirmedReplyStepIndex: Int?
+    var completedTurnID: UUID?
+
+    var confirmedReplyStepIndex: Int? {
+        lastConfirmedReplyStepIndex ?? completedReplyStepIndex
+    }
 }
 
 public struct AntigravitySessionMetadata: Codable, Equatable, Sendable {
@@ -79,6 +88,7 @@ public struct AntigravityHookPayload: Codable, Equatable, Sendable {
     public let workingDirectory: String?
     public let fullyIdle: Bool?
     public let executionNumber: Int?
+    let firstReplyStepIndex: Int?
     public let terminationReason: String?
     public let hasError: Bool
     public let metadata: AntigravitySessionMetadata?
@@ -107,6 +117,7 @@ public struct AntigravityHookPayload: Codable, Equatable, Sendable {
         let artifactDirectoryPath: String?
         let fullyIdle: Bool?
         let executionNum: Int?
+        let initialNumSteps: Int?
         let terminationReason: String?
         let error: String?
         let lastUserInput: String?
@@ -161,6 +172,8 @@ public struct AntigravityHookPayload: Codable, Equatable, Sendable {
             }.first,
             fullyIdle: input.fullyIdle,
             executionNumber: input.executionNum.flatMap { $0 >= 0 ? $0 : nil },
+            firstReplyStepIndex: event == .preInvocation
+                ? input.initialNumSteps.flatMap { $0 >= 0 ? $0 : nil } : nil,
             terminationReason: input.terminationReason,
             hasError: hadError,
             metadata: metadata

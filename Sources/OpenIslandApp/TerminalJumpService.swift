@@ -210,9 +210,17 @@ struct TerminalJumpService {
     /// `vscodeFamilyCLI` so the two maps cannot drift.
     private static let vscodeFamilyBundleIDs: Set<String> = Set(vscodeFamilyCLI.keys)
 
-    /// Bundle identifiers of terminal emulators that commonly host Zellij,
-    /// derived from `knownApps` so it stays in sync automatically.
-    private static let zellijParentTerminals = knownApps.map(\.bundleIdentifier)
+    /// Terminal emulators that can host a Zellij session.
+    private static let zellijParentTerminals = [
+        "com.googlecode.iterm2",
+        "com.cmuxterm.app",
+        "com.superlogical.rex",
+        "com.mitchellh.ghostty",
+        "com.apple.Terminal",
+        "dev.warp.Warp-Stable",
+        "com.github.wez.wezterm",
+        "fun.tw93.kaku",
+    ]
 
     private static let ghosttyFocusSettleDelay = 0.08
     private static let ghosttyWindowActivationDelay = 0.04

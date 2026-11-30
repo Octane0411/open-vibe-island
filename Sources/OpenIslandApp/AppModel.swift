@@ -184,6 +184,7 @@ final class AppModel {
             || hooks.codebuddyHooksInstalled
             || hooks.openCodePluginInstalled
             || hooks.geminiHooksInstalled
+            || hooks.antigravityHooksInstalled
             || hooks.kimiHooksInstalled
             || hooks.grokHooksInstalled
             || hooks.zcodeHooksInstalled

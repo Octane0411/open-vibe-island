@@ -798,6 +798,7 @@ struct SetupSettingsPane: View {
                     if !model.codebuddyHooksInstalled { model.installCodebuddyHooks() }
                     if !model.cursorHooksInstalled { model.installCursorHooks() }
                     if !model.geminiHooksInstalled { model.installGeminiHooks() }
+                    if !model.hooks.antigravityHooksInstalled { model.hooks.setAntigravityHookInstalled(true) }
                     if !model.kimiHooksInstalled { model.installKimiHooks() }
                     if !model.grokHooksInstalled { model.installGrokHooks() }
                     if !model.zcodeHooksInstalled { model.installZcodeHooks() }
@@ -867,7 +868,7 @@ struct SetupSettingsPane: View {
             && model.qoderHooksInstalled && model.qwenCodeHooksInstalled && model.factoryHooksInstalled && model.codebuddyHooksInstalled
             && model.cursorHooksInstalled && model.geminiHooksInstalled && model.kimiHooksInstalled
             && model.grokHooksInstalled && model.zcodeHooksInstalled
-            && model.grokHooksInstalled && model.hermesHooksInstalled
+            && model.hermesHooksInstalled && model.hooks.antigravityHooksInstalled
             && model.piExtensionInstalled && model.ohMyPiExtensionInstalled && model.claudeUsageInstalled
     }
 

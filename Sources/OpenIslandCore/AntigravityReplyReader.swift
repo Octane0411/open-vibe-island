@@ -12,31 +12,41 @@ enum AntigravityReplyReader {
 
     struct Correlation: Sendable {
         var startedAt: Date?
+        var firstReplyStepIndex: Int?
         var previousCompletion: Date?
-        var previousReplyStepIndex: Int?
+        var lastConfirmedReplyStepIndex: Int?
+        var previousTurnHadReply: Bool
+        var stopReceivedAt: Date
         var replyAlreadyOnDisk: Reply?
 
         func accepts(_ reply: Reply) -> Bool {
-            if let replyAlreadyOnDisk {
-                if let seenStep = replyAlreadyOnDisk.stepIndex, let step = reply.stepIndex {
-                    guard step > seenStep else { return false }
-                } else if let seenAt = replyAlreadyOnDisk.createdAt, let createdAt = reply.createdAt {
-                    guard createdAt > seenAt else { return false }
-                } else if reply == replyAlreadyOnDisk {
-                    return false
-                }
+            if let bound = lastConfirmedReplyStepIndex, let step = reply.stepIndex, step <= bound {
+                return false
             }
-
-            if let previousReplyStepIndex, let step = reply.stepIndex {
-                return step > previousReplyStepIndex
+            if let firstReplyStepIndex, let step = reply.stepIndex {
+                return step >= firstReplyStepIndex
+            }
+            if let startedAt {
+                // A timestamp rounded to the same second as the start can
+                // still describe an earlier turn. Use a trajectory step to
+                // accept replies with ambiguous or missing timestamps.
+                return reply.createdAt.map { $0 >= startedAt } ?? false
+            }
+            if previousTurnHadReply, lastConfirmedReplyStepIndex != nil, reply.stepIndex != nil {
+                return true
             }
             if let previousCompletion {
-                guard let createdAt = reply.createdAt else { return false }
-                // Records sometimes omit fractional seconds. The same second
-                // cannot disambiguate two turns without trajectory indices.
-                return createdAt.timeIntervalSince1970 > floor(previousCompletion.timeIntervalSince1970)
+                return reply.createdAt.map { $0 > previousCompletion } ?? false
             }
-            return startedAt == nil || reply.createdAt != nil
+            if let createdAt = reply.createdAt,
+               createdAt >= stopReceivedAt.addingTimeInterval(-1) {
+                return true
+            }
+            guard let baseline = replyAlreadyOnDisk else { return false }
+            if let baselineStep = baseline.stepIndex, let step = reply.stepIndex {
+                return step > baselineStep
+            }
+            return false
         }
     }
 
@@ -88,7 +98,6 @@ enum AntigravityReplyReader {
             let completeLines = start > 0 ? lines.dropFirst() : lines[...]
             let decoder = JSONDecoder()
             var reply: Reply?
-            var freshByTime = false
 
             for (index, line) in completeLines.reversed().enumerated() {
                 guard let record = try? decoder.decode(Record.self, from: Data(line)) else {
@@ -99,21 +108,16 @@ enum AntigravityReplyReader {
                     if let prompt {
                         return userPrompt(in: record.content) == prompt ? reply : nil
                     }
-                    return freshByTime ? reply : nil
+                    return reply
                 }
                 guard reply == nil, record.type == "PLANNER_RESPONSE", record.source == "MODEL" else { continue }
                 guard record.status == "DONE", record.toolCalls?.isEmpty != false,
                       let text = AntigravityHookPayload.preview(record.content, limit: 800) else { return nil }
                 let createdAt = transcriptDate(record.createdAt)
-                if let startedAt, let createdAt {
-                    // Timestamps in the transcript may only have seconds.
-                    guard createdAt >= startedAt.addingTimeInterval(-1) else { return nil }
-                    freshByTime = true
-                }
                 reply = Reply(text: text, stepIndex: record.stepIndex, createdAt: createdAt)
             }
             // A long turn may start before the bounded window.
-            return freshByTime ? reply : nil
+            return startedAt != nil ? reply : nil
         } catch {
             return nil
         }
