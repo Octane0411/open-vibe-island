@@ -17,6 +17,7 @@ struct OpenIslandHooksCLI {
         case codebuddy
         case cursor
         case gemini
+        case antigravity
         case kimi
         case grok
         case zcode
@@ -26,7 +27,7 @@ struct OpenIslandHooksCLI {
             switch self {
             case .claude, .qoder, .qwen, .factory, .droid, .codebuddy, .kimi, .zcode:
                 return true
-            case .codex, .cursor, .gemini, .grok, .hermes:
+            case .codex, .cursor, .gemini, .antigravity, .grok, .hermes:
                 return false
             }
         }
@@ -113,6 +114,21 @@ struct OpenIslandHooksCLI {
                 payload.terminalApp = payload.terminalApp ?? HostAppResolver.hostAppName()
 
                 _ = try? client.send(.processGeminiHook(payload), timeout: 45)
+            case .antigravity:
+                guard let index = arguments.firstIndex(of: "--event"),
+                      arguments.indices.contains(index + 1),
+                      let event = AntigravityHookEvent(rawValue: arguments[index + 1]) else { return }
+                // Pass through to Antigravity's normal flow without changing
+                // tool arguments, approvals or the stop decision.
+                defer { FileHandle.standardOutput.write(Data(event.passThroughOutput.utf8)) }
+                let environmentID = ProcessInfo.processInfo.environment["__CFBundleIdentifier"]
+                let bundleID = environmentID == AntigravityDesktop.bundleIdentifier
+                    ? environmentID
+                    : HostAppResolver.hostAppBundleIdentifier()
+                guard let payload = try AntigravityHookPayload.decodeDesktopEvent(
+                    event, from: input, bundleIdentifier: bundleID
+                ) else { return }
+                _ = try? client.send(.processAntigravityHook(payload), timeout: 0.25)
             case .grok:
                 var payload = try decoder
                     .decode(GrokHookPayload.self, from: input)

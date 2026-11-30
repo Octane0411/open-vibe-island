@@ -59,6 +59,7 @@ extension AgentSession {
         guard presence != .inactive else { return height }
         if spotlightPromptLineText != nil { height += 17 }
         if spotlightActivityLineText != nil { height += 20 }
+        if antigravityReplyPreview != nil { height += 34 }
         if let subagents = claudeMetadata?.activeSubagents, !subagents.isEmpty {
             height += 18
             height += CGFloat(subagents.count) * 18  // each subagent row (spacing 4 + text 14)
@@ -1402,6 +1403,16 @@ private struct IslandSessionRow: View {
                 .padding(.bottom, 10)
         }
 
+        if !shouldShowEmbeddedDetailBody, let reply = session.antigravityReplyPreview {
+            Text(verbatim: reply)
+                .font(.system(size: 11.2, weight: .medium))
+                .foregroundStyle(.white.opacity(0.62))
+                .lineLimit(2)
+                .padding(.leading, detailLeadingInset)
+                .padding(.trailing, sideInset)
+                .padding(.bottom, 10)
+        }
+
         if let subagents = session.claudeMetadata?.activeSubagents,
            !subagents.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
@@ -1781,11 +1792,20 @@ private struct IslandSessionRow: View {
         VStack(alignment: .leading, spacing: 0) {
             if !completionMessageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 AutoHeightScrollView(maxHeight: 160) {
-                    Markdown(completionMessageText)
-                        .markdownTheme(.completionCard)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
+                    Group {
+                        if session.tool == .antigravity {
+                            Text(verbatim: completionMessageText)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(V6Palette.paper.opacity(0.82))
+                                .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Markdown(completionMessageText)
+                                .markdownTheme(.completionCard)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
                 }
             } else {
                 completionEmptyState
@@ -1872,6 +1892,7 @@ private struct IslandSessionRow: View {
     // MARK: - Actionable helpers
 
     private var completionMessageText: String {
+        if let reply = session.antigravityReplyPreview { return reply }
         if let text = session.completionAssistantMessageText?.trimmedForNotificationCard, !text.isEmpty {
             return text
         }
@@ -2033,6 +2054,7 @@ private struct IslandSessionRow: View {
     /// Activity line for manually expanded inactive rows (bypasses time-based filter).
     private var expandedActivityLineText: String? {
         guard detailOverride == true else { return nil }
+        if session.tool == .antigravity { return session.antigravityActivityLineText }
         let trimmed = session.lastAssistantMessageText?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let assistantMessage = trimmed, !assistantMessage.isEmpty {

@@ -180,7 +180,7 @@ extension AgentSession {
             return headline
         }
 
-        guard workspaceName != "/" else {
+        if workspaceName == "/" || (tool == .antigravity && jumpTarget?.workingDirectory == nil) {
             return prompt
         }
 
@@ -234,6 +234,8 @@ extension AgentSession {
             return "Pi"
         case .ohMyPi:
             return "Oh My Pi"
+        case .antigravity:
+            return "Antigravity"
         case .zcode:
             return "ZCode"
         case .hermes:
@@ -264,6 +266,10 @@ extension AgentSession {
             return prompt
         }
 
+        if tool == .antigravity {
+            return antigravityActivityLineText
+        }
+
         switch phase {
         case .running:
             if let activity = spotlightRunningActivityText {
@@ -282,6 +288,33 @@ extension AgentSession {
 
             return jumpTarget != nil ? "Ready" : "Completed"
         }
+    }
+
+    var antigravityActivityLineText: String? {
+        guard tool == .antigravity else { return nil }
+        let status: String
+        if phase == .running,
+           let tools = antigravityMetadata?.recentToolNames, !tools.isEmpty {
+            let names = tools.map { Self.currentToolDisplayName(for: $0) }
+            let label = "Recent: \(names.joined(separator: ", "))"
+            if let detail = antigravityMetadata?.recentToolDetail, !detail.isEmpty {
+                status = "\(label) · \(detail)"
+            } else {
+                status = label
+            }
+        } else {
+            status = summary.trimmedForSurface
+        }
+        if phase == .completed, status == AntigravityDesktop.completedTurnSummary { return nil }
+        guard let model = antigravityMetadata?.modelName, !model.isEmpty else {
+            return status.isEmpty ? nil : status
+        }
+        return status.isEmpty ? model : "\(status) · \(model)"
+    }
+
+    var antigravityReplyPreview: String? {
+        guard tool == .antigravity, phase == .completed else { return nil }
+        return antigravityMetadata?.replyPreview
     }
 
     var spotlightActivityTone: SpotlightActivityTone {
@@ -315,7 +348,10 @@ extension AgentSession {
             return false
         }
 
-        return spotlightPromptText != nil || lastAssistantMessageText?.trimmedForSurface.isEmpty == false
+        return spotlightPromptText != nil
+            || lastAssistantMessageText?.trimmedForSurface.isEmpty == false
+            || antigravityActivityLineText != nil
+            || antigravityReplyPreview != nil
     }
 
     var spotlightAgeBadge: String {

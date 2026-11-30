@@ -330,6 +330,47 @@ Setting `interrupt: true` terminates the current agent turn immediately.
 
 ---
 
+## Antigravity Desktop Hooks (`--source antigravity`)
+
+Install or remove **Antigravity.app** from Open Island's Install Guide. The installer
+adds a named definition to `~/.gemini/config/hooks.json`, the global file used by
+[Google Antigravity Hooks](https://antigravity.google/docs/hooks/). It backs up an
+existing file before changing it and preserves other hook definitions.
+
+Open Island recognizes the standalone desktop app by its documented data directory
+or macOS bundle identifier. Events from the IDE and CLI data directories are
+ignored even though those clients load the same file. The hook forwards a
+conversation ID, workspace, lifecycle state, a bounded preview of the user's
+latest prompt, and the model name to the local bridge. The island remembers the
+first observed prompt as the session title and prefixes it with the reported
+workspace folder name when available. The expanded row shows the latest prompt
+and status. Tool progress comes from the `PreToolUse` event. It forwards only
+the tool name and, for web searches, a bounded preview of the visible query.
+It delegates approval to Antigravity's normal policy.
+
+| Event | Session state |
+|---|---|
+| `PreInvocation` | Running |
+| `PreToolUse` | Running, with the latest tool action |
+| `Stop` with `fullyIdle: false` | Running while background work continues |
+| `Stop` with `fullyIdle: true` | Completed |
+
+Open Island matches Stop events to the active turn using the execution number
+and observed prompt changes. It keeps the current state when a Stop could
+belong to an earlier turn. For a matched completion, the local bridge reads up
+to 256 KiB of the current desktop transcript and retries if the reply has not
+been written yet. It uses the model invocation's trajectory position, the last
+confirmed reply position and transcript timestamps to select a reply. Internal
+thinking and tool output stay outside the preview.
+
+The helper has a short local socket timeout and returns a pass-through response
+even when Open Island is unavailable. Clicking a session brings Antigravity.app
+to the foreground. On startup, Open Island refreshes enabled managed hooks
+from the app bundle using an atomic binary replacement. It keeps the last 24
+hours of observed Antigravity sessions locally for restart recovery. If the
+registry cannot be read, Open Island reports the error and preserves the
+existing file.
+
 ## Pi and Oh My Pi Extensions
 
 **Payload type**: `PiHookPayload`

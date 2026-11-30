@@ -184,6 +184,7 @@ final class AppModel {
             || hooks.codebuddyHooksInstalled
             || hooks.openCodePluginInstalled
             || hooks.geminiHooksInstalled
+            || hooks.antigravityHooksInstalled
             || hooks.kimiHooksInstalled
             || hooks.grokHooksInstalled
             || hooks.zcodeHooksInstalled
@@ -754,6 +755,7 @@ final class AppModel {
             self?.discovery.scheduleOpenCodeSessionPersistence()
             self?.discovery.scheduleCursorSessionPersistence()
             self?.discovery.schedulePiSessionPersistence()
+            self?.discovery.scheduleAntigravitySessionPersistence()
         }
         monitoring.onCodexAppRunningChanged = { [weak self] isRunning in
             guard let self else { return }
@@ -1488,6 +1490,9 @@ final class AppModel {
 
     func dismissSession(_ sessionID: String) {
         state.dismissSession(id: sessionID)
+        if state.session(id: sessionID)?.tool == .antigravity {
+            discovery.scheduleAntigravitySessionPersistence()
+        }
         dismissNotificationSurfaceIfPresent(for: sessionID)
         synchronizeSelection()
     }
@@ -1567,7 +1572,12 @@ final class AppModel {
         // or producing a duplicate sessionCompleted that races with the bridge).
         let wasAlreadyCompleted: Bool = {
             guard case let .sessionCompleted(payload) = event else { return false }
-            return state.session(id: payload.sessionID)?.phase == .completed
+            let previous = state.session(id: payload.sessionID)
+            if previous?.tool == .antigravity, let completedAt = payload.antigravityMetadata?.turn?.completedAt,
+               completedAt != previous?.antigravityMetadata?.turn?.completedAt {
+                return false
+            }
+            return previous?.phase == .completed
         }()
 
         // Guard: don't let rollout events downgrade a session from completed
@@ -1595,6 +1605,7 @@ final class AppModel {
         discovery.scheduleOpenCodeSessionPersistence()
         discovery.scheduleCursorSessionPersistence()
         discovery.schedulePiSessionPersistence()
+        discovery.scheduleAntigravitySessionPersistence()
 
         // Push relevant events to the Watch/iPhone via the relay
         if let relay = watchRelay {

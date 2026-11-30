@@ -99,11 +99,53 @@ struct AgentSessionPresentationTests {
     }
 
     @Test
+    func antigravityShowsReplyWithoutRedundantSuccessSummary() {
+        var session = AgentSession(
+            id: "antigravity-session",
+            title: "Antigravity",
+            tool: .antigravity,
+            phase: .completed,
+            summary: AntigravityDesktop.completedTurnSummary,
+            updatedAt: .now
+        )
+        #expect(!session.spotlightShowsDetailLines)
+        #expect(session.spotlightActivityLineText == nil)
+
+        session.antigravityMetadata = AntigravitySessionMetadata(
+            initialUserPrompt: "Initial prompt",
+            lastUserPrompt: "Follow-up prompt",
+            modelName: "gemini-pro",
+            recentToolNames: ["search_web"],
+            recentToolDetail: "co-op games",
+            replyPreview: "The answer to the current turn."
+        )
+        #expect(session.spotlightHeadlineText == "Initial prompt")
+        session.jumpTarget = JumpTarget(
+            terminalApp: "Antigravity.app", workspaceName: "my-project",
+            paneTitle: "Conversation", workingDirectory: "/tmp/my-project"
+        )
+        #expect(session.spotlightHeadlineText == "my-project · Initial prompt")
+        #expect(session.spotlightPromptLineText == "You: Follow-up prompt")
+        #expect(session.spotlightShowsDetailLines)
+        #expect(session.spotlightActivityLineText == nil)
+        #expect(session.antigravityReplyPreview == "The answer to the current turn.")
+
+        session.phase = .running
+        #expect(session.spotlightActivityLineText == "Recent: Search Web · co-op games · gemini-pro")
+        #expect(session.antigravityReplyPreview == nil)
+
+        session.phase = .completed
+        session.summary = "Antigravity stopped with an error."
+        #expect(session.spotlightActivityLineText == "Antigravity stopped with an error. · gemini-pro")
+    }
+
+    @Test
     func completionReplyRecipientCoversEveryAgentTool() {
         let expectedNames: [(AgentTool, String)] = [
             (.claudeCode, "Claude"),
             (.codex, "Codex"),
             (.geminiCLI, "Gemini"),
+            (.antigravity, "Antigravity"),
             (.openCode, "OpenCode"),
             (.qoder, "Qoder"),
             (.qwenCode, "Qwen Code"),

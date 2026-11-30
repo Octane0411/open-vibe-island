@@ -427,6 +427,7 @@ struct SetupSettingsPane: View {
     @State private var confirmingUninstallKimi = false
     @State private var confirmingUninstallGrok = false
     @State private var confirmingUninstallZcode = false
+    @State private var confirmingUninstallAntigravity = false
     @State private var confirmingUninstallPi = false
     @State private var confirmingUninstallOhMyPi = false
     @State private var confirmingUninstallHermes = false
@@ -635,6 +636,24 @@ struct SetupSettingsPane: View {
                 }
 
                 hookRow(
+                    name: "Antigravity.app",
+                    installed: model.hooks.antigravityHooksInstalled,
+                    busy: model.hooks.isAntigravityHookSetupBusy,
+                    configLocationURL: model.hooks.antigravityHookConfigURL,
+                    installAction: { model.hooks.setAntigravityHookInstalled(true) },
+                    uninstallAction: { confirmingUninstallAntigravity = true }
+                )
+                .onAppear { model.hooks.refreshAntigravityHookStatus() }
+                .alert(lang.t("settings.general.uninstallConfirmTitle"), isPresented: $confirmingUninstallAntigravity) {
+                    Button(lang.t("settings.general.uninstallConfirmAction"), role: .destructive) {
+                        model.hooks.setAntigravityHookInstalled(false)
+                    }
+                    Button(lang.t("settings.general.cancel"), role: .cancel) {}
+                } message: {
+                    Text("This will remove Open Island's managed hook from ~/.gemini/config/hooks.json.")
+                }
+
+                hookRow(
                     name: "ZCode",
                     installed: model.zcodeHooksInstalled,
                     busy: model.isZcodeHookSetupBusy,
@@ -779,6 +798,7 @@ struct SetupSettingsPane: View {
                     if !model.codebuddyHooksInstalled { model.installCodebuddyHooks() }
                     if !model.cursorHooksInstalled { model.installCursorHooks() }
                     if !model.geminiHooksInstalled { model.installGeminiHooks() }
+                    if !model.hooks.antigravityHooksInstalled { model.hooks.setAntigravityHookInstalled(true) }
                     if !model.kimiHooksInstalled { model.installKimiHooks() }
                     if !model.grokHooksInstalled { model.installGrokHooks() }
                     if !model.zcodeHooksInstalled { model.installZcodeHooks() }
@@ -848,7 +868,7 @@ struct SetupSettingsPane: View {
             && model.qoderHooksInstalled && model.qwenCodeHooksInstalled && model.factoryHooksInstalled && model.codebuddyHooksInstalled
             && model.cursorHooksInstalled && model.geminiHooksInstalled && model.kimiHooksInstalled
             && model.grokHooksInstalled && model.zcodeHooksInstalled
-            && model.grokHooksInstalled && model.hermesHooksInstalled
+            && model.hermesHooksInstalled && model.hooks.antigravityHooksInstalled
             && model.piExtensionInstalled && model.ohMyPiExtensionInstalled && model.claudeUsageInstalled
     }
 

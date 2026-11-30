@@ -547,6 +547,16 @@ final class ProcessMonitoringCoordinator {
             }
         }
 
+        // The desktop client hosts many conversations in one application process.
+        let antigravitySessions = sessions.filter {
+            $0.tool == .antigravity && !$0.isDemoSession && !$0.isSessionEnded
+        }
+        if !antigravitySessions.isEmpty, NSWorkspace.shared.runningApplications.contains(where: {
+            $0.bundleIdentifier == AntigravityDesktop.bundleIdentifier
+        }) {
+            aliveIDs.formUnion(antigravitySessions.map(\.id))
+        }
+
         // ZCode sessions are hook-managed and all share one Electron app
         // process, so per-session UUIDs cannot be recovered from ps/lsof.
         // Same conservative fallback as Kimi: while any zcode process exists,
@@ -1654,6 +1664,8 @@ final class ProcessMonitoringCoordinator {
             return "Pi \(session.id.prefix(8))"
         case .ohMyPi:
             return "Oh My Pi \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity"
         case .zcode:
             return "ZCode \(session.id.prefix(8))"
         case .hermes:
