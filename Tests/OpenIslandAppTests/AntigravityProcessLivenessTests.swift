@@ -3,6 +3,10 @@ import Testing
 @testable import OpenIslandApp
 @testable import OpenIslandCore
 
+private final class OpenedArgsBox: @unchecked Sendable {
+    var calls: [[String]] = []
+}
+
 @MainActor
 struct AntigravityProcessLivenessTests {
     @Test
@@ -157,11 +161,7 @@ struct AntigravityProcessLivenessTests {
     }
 
     @Test
-    func jumpServiceActivatesAntigravityByBundleIdentifier() throws {
-        final class OpenedArgsBox: @unchecked Sendable {
-            var calls: [[String]] = []
-        }
-
+    nonisolated func jumpServiceActivatesAntigravityByBundleIdentifier() throws {
         let opened = OpenedArgsBox()
         let service = TerminalJumpService(
             applicationResolver: { bundleID in

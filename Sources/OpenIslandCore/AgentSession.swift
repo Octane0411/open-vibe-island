@@ -604,14 +604,20 @@ public extension AgentSession {
     }
 
     var currentToolName: String? {
-        codexMetadata?.currentTool ?? claudeMetadata?.currentTool ?? openCodeMetadata?.currentTool ?? cursorMetadata?.currentTool ?? piMetadata?.currentTool ?? antigravityMetadata?.currentTool
+        if let tool = codexMetadata?.currentTool ?? claudeMetadata?.currentTool ?? openCodeMetadata?.currentTool {
+            return tool
+        }
+        return cursorMetadata?.currentTool ?? piMetadata?.currentTool ?? antigravityMetadata?.currentTool
     }
 
     var lastAssistantMessageText: String? {
         if let message = codexMetadata?.lastAssistantMessage ?? claudeMetadata?.lastAssistantMessage ?? geminiMetadata?.lastAssistantMessage {
             return message
         }
-        return openCodeMetadata?.lastAssistantMessage ?? cursorMetadata?.lastAssistantMessage ?? piMetadata?.lastAssistantMessage ?? hermesMetadata?.lastAssistantMessage ?? antigravityMetadata?.lastAssistantMessage
+        if let message = openCodeMetadata?.lastAssistantMessage ?? cursorMetadata?.lastAssistantMessage ?? piMetadata?.lastAssistantMessage {
+            return message
+        }
+        return hermesMetadata?.lastAssistantMessage ?? antigravityMetadata?.lastAssistantMessage
     }
 
     var completionAssistantMessageText: String? {
@@ -637,25 +643,37 @@ public extension AgentSession {
     }
 
     var trackingTranscriptPath: String? {
-        codexMetadata?.transcriptPath ?? claudeMetadata?.transcriptPath ?? geminiMetadata?.transcriptPath ?? piMetadata?.transcriptPath ?? antigravityMetadata?.transcriptPath
+        if let path = codexMetadata?.transcriptPath ?? claudeMetadata?.transcriptPath ?? geminiMetadata?.transcriptPath {
+            return path
+        }
+        return piMetadata?.transcriptPath ?? antigravityMetadata?.transcriptPath
     }
 
     var latestUserPromptText: String? {
         if let prompt = codexMetadata?.lastUserPrompt ?? claudeMetadata?.lastUserPrompt ?? geminiMetadata?.lastUserPrompt {
             return prompt
         }
-        return openCodeMetadata?.lastUserPrompt ?? cursorMetadata?.lastUserPrompt ?? piMetadata?.lastUserPrompt ?? hermesMetadata?.lastUserPrompt ?? antigravityMetadata?.lastUserPrompt
+        if let prompt = openCodeMetadata?.lastUserPrompt ?? cursorMetadata?.lastUserPrompt ?? piMetadata?.lastUserPrompt {
+            return prompt
+        }
+        return hermesMetadata?.lastUserPrompt ?? antigravityMetadata?.lastUserPrompt
     }
 
     var initialUserPromptText: String? {
         if let prompt = codexMetadata?.initialUserPrompt ?? claudeMetadata?.initialUserPrompt ?? geminiMetadata?.initialUserPrompt {
             return prompt
         }
-        return openCodeMetadata?.initialUserPrompt ?? cursorMetadata?.initialUserPrompt ?? piMetadata?.initialUserPrompt ?? hermesMetadata?.initialUserPrompt ?? antigravityMetadata?.initialUserPrompt
+        if let prompt = openCodeMetadata?.initialUserPrompt ?? cursorMetadata?.initialUserPrompt ?? piMetadata?.initialUserPrompt {
+            return prompt
+        }
+        return hermesMetadata?.initialUserPrompt ?? antigravityMetadata?.initialUserPrompt
     }
 
     var currentCommandPreviewText: String? {
-        codexMetadata?.currentCommandPreview ?? claudeMetadata?.currentToolInputPreview ?? openCodeMetadata?.currentToolInputPreview ?? cursorMetadata?.currentToolInputPreview ?? piMetadata?.currentToolInputPreview ?? antigravityMetadata?.currentToolInputPreview
+        if let preview = codexMetadata?.currentCommandPreview ?? claudeMetadata?.currentToolInputPreview ?? openCodeMetadata?.currentToolInputPreview {
+            return preview
+        }
+        return cursorMetadata?.currentToolInputPreview ?? piMetadata?.currentToolInputPreview ?? antigravityMetadata?.currentToolInputPreview
     }
 }
 

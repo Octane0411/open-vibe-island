@@ -78,7 +78,7 @@ public enum AntigravityHookInstaller {
     }
 
     public static func installHooksJSON(
-        existingData: Data?,
+        existingData: Data? = nil,
         hookCommand: String
     ) throws -> AntigravityHookFileMutation {
         var rootObject = try loadRootObject(from: existingData)
