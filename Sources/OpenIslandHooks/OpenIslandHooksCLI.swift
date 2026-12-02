@@ -21,12 +21,13 @@ struct OpenIslandHooksCLI {
         case grok
         case zcode
         case hermes
+        case antigravity
 
         var isClaudeFormat: Bool {
             switch self {
             case .claude, .qoder, .qwen, .factory, .droid, .codebuddy, .kimi, .zcode:
                 return true
-            case .codex, .cursor, .gemini, .grok, .hermes:
+            case .codex, .cursor, .gemini, .grok, .hermes, .antigravity:
                 return false
             }
         }
@@ -139,6 +140,17 @@ struct OpenIslandHooksCLI {
                 // Fire-and-forget: Hermes shell hooks treat any stdout as a
                 // directive response, so never write back (Gemini semantics).
                 _ = try? client.send(.processHermesHook(payload), timeout: 45)
+            case .antigravity:
+                var payload = try decoder
+                    .decode(AntigravityHookPayload.self, from: input)
+                    .withRuntimeContext(environment: ProcessInfo.processInfo.environment)
+                payload.terminalApp = payload.terminalApp ?? HostAppResolver.hostAppName()
+
+                // Antigravity runs hooks synchronously (our install sets 10s),
+                // so keep socket timeout slightly below that and fail open.
+                if (try? client.send(.processAntigravityHook(payload), timeout: 8)) == nil {
+                    logStderr("bridge unavailable for antigravity hook (\(payload.hookEventName.rawValue))")
+                }
             }
         } catch {
             // Hooks should fail open so the CLI continues working even if the bridge is unavailable.

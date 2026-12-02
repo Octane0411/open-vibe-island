@@ -276,6 +276,23 @@ struct ActiveAgentProcessDiscovery {
                 continue
             }
 
+            if isAgyProcess(command: process.command) {
+                let claimKey = "antigravity:\(process.pid)"
+                guard claimedKeys.insert(claimKey).inserted else {
+                    continue
+                }
+
+                let lsofOutput = lsofOutput(pid: process.pid)
+                snapshots.append(ProcessSnapshot(
+                    tool: .antigravity,
+                    sessionID: nil,
+                    workingDirectory: lsofOutput.flatMap(workingDirectory(from:)),
+                    terminalTTY: process.terminalTTY,
+                    terminalApp: terminalApp(for: process, processesByPID: processesByPID)
+                ))
+                continue
+            }
+
             if let piAgent = piAgentVariant(command: process.command) {
                 let claimKey = "\(piAgent.rawValue):\(process.pid)"
                 guard claimedKeys.insert(claimKey).inserted else {
@@ -882,6 +899,21 @@ struct ActiveAgentProcessDiscovery {
         }
 
         return firstToken == "grok" || firstToken.hasSuffix("/grok")
+    }
+
+    /// Matches the Antigravity CLI (`agy`) entry-point on PATH.
+    private func isAgyProcess(command: String) -> Bool {
+        let lowered = command.lowercased()
+        guard let firstToken = lowered.split(separator: " ").first.map(String.init) else {
+            return false
+        }
+
+        let binaryName = (firstToken as NSString).lastPathComponent
+        guard binaryName == "agy" else {
+            return false
+        }
+
+        return firstToken == "agy" || firstToken.hasSuffix("/agy")
     }
 
     /// Matches ZCode sessions. ZCode is an Electron desktop app: all sessions

@@ -31,6 +31,7 @@ final class HookInstallationCoordinator {
     var grokHookStatus: GrokHookInstallationStatus?
     var zcodeHookStatus: ZCodeHookInstallationStatus?
     var hermesHookStatus: HermesHookInstallationStatus?
+    var antigravityHookStatus: AntigravityHookInstallationStatus?
     var piExtensionStatus: PiExtensionInstallationStatus?
     var ohMyPiExtensionStatus: PiExtensionInstallationStatus?
     var claudeStatusLineStatus: ClaudeStatusLineInstallationStatus?
@@ -50,6 +51,7 @@ final class HookInstallationCoordinator {
     var isGrokHookSetupBusy = false
     var isZcodeHookSetupBusy = false
     var isHermesHookSetupBusy = false
+    var isAntigravityHookSetupBusy = false
     var isPiSetupBusy = false
     var isOhMyPiSetupBusy = false
     var isClaudeUsageSetupBusy = false
@@ -107,6 +109,8 @@ final class HookInstallationCoordinator {
     @ObservationIgnored
     private let zcodeHookInstallationManager = ZCodeHookInstallationManager()
     private let hermesHookInstallationManager = HermesHookInstallationManager()
+    @ObservationIgnored
+    private let antigravityHookInstallationManager = AntigravityHookInstallationManager()
     private let piExtensionInstallationManager: PiExtensionInstallationManager
 
     @ObservationIgnored
@@ -182,6 +186,10 @@ final class HookInstallationCoordinator {
 
     var hermesHooksInstalled: Bool {
         hermesHookStatus?.managedHooksPresent == true
+    }
+
+    var antigravityHooksInstalled: Bool {
+        antigravityHookStatus?.managedHooksPresent == true
     }
 
     var piExtensionInstalled: Bool {
@@ -512,6 +520,34 @@ final class HookInstallationCoordinator {
         return "no managed Hermes hooks"
     }
 
+    var antigravityHookStatusTitle: String {
+        if antigravityHooksInstalled {
+            return "Antigravity hooks installed"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Hook binary not found"
+        }
+
+        return "Antigravity hooks not installed"
+    }
+
+    var antigravityHookStatusSummary: String {
+        guard antigravityHookStatus != nil else {
+            return "Reading ~/.gemini/config/hooks.json."
+        }
+
+        if antigravityHooksInstalled {
+            return "managed hooks present"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Build OpenIslandHooks before installing."
+        }
+
+        return "no managed Antigravity hooks"
+    }
+
     var codexHookStatusTitle: String {
         if codexHooksInstalled {
             return "Codex hooks installed"
@@ -584,6 +620,7 @@ final class HookInstallationCoordinator {
                     self.refreshCodexHookStatus()
                     self.refreshClaudeHookStatus()
                     self.refreshCursorHookStatus()
+                    self.refreshAntigravityHookStatus()
                 }
             } catch {
                 self.onStatusMessage?("Failed to update hooks binary: \(error.localizedDescription)")
@@ -861,6 +898,16 @@ final class HookInstallationCoordinator {
 
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
+                do {
+                    let status = try self.antigravityHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                    self.antigravityHookStatus = status
+                } catch {
+                    self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
+                }
+            }
+
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
                 self.loadPiExtensionStatuses()
             }
         }
@@ -955,6 +1002,19 @@ final class HookInstallationCoordinator {
                 self.hermesHookStatus = status
             } catch {
                 self.onStatusMessage?("Failed to read Hermes hook status: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshAntigravityHookStatus() {
+        Task { [weak self] in
+            guard let self else { return }
+
+            do {
+                let status = try self.antigravityHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                self.antigravityHookStatus = status
+            } catch {
+                self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
             }
         }
     }
@@ -1061,6 +1121,7 @@ final class HookInstallationCoordinator {
         case .pi: return !(piExtensionStatus?.isCurrent ?? false)
         case .ohMyPi: return !(ohMyPiExtensionStatus?.isCurrent ?? false)
         case .hermes: return !hermesHooksInstalled
+        case .antigravity: return !antigravityHooksInstalled
         case .claudeUsageBridge: return !claudeUsageInstalled
         }
     }
@@ -1090,6 +1151,7 @@ final class HookInstallationCoordinator {
             case .pi: return piExtensionInstalled
             case .ohMyPi: return ohMyPiExtensionInstalled
             case .hermes: return hermesHooksInstalled
+            case .antigravity: return antigravityHooksInstalled
             case .claudeUsageBridge: return claudeUsageInstalled
             }
         }
@@ -1348,6 +1410,23 @@ final class HookInstallationCoordinator {
 
     func uninstallHermesHooks() {
         updateHermesHooks(userMessage: "Removing Hermes hooks.", intent: .uninstalled) { manager in
+            try manager.uninstall()
+        }
+    }
+
+    func installAntigravityHooks() {
+        guard let hooksBinaryURL else {
+            onStatusMessage?("Could not find a local OpenIslandHooks binary. Build the package first.")
+            return
+        }
+
+        updateAntigravityHooks(userMessage: "Installing Antigravity hooks.", intent: .installed) { manager in
+            try manager.install(hooksBinaryURL: hooksBinaryURL)
+        }
+    }
+
+    func uninstallAntigravityHooks() {
+        updateAntigravityHooks(userMessage: "Removing Antigravity hooks.", intent: .uninstalled) { manager in
             try manager.uninstall()
         }
     }
@@ -1733,6 +1812,34 @@ final class HookInstallationCoordinator {
                 }
             } catch {
                 self.onStatusMessage?("Hermes hook update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func updateAntigravityHooks(
+        userMessage: String,
+        intent: AgentHookIntent,
+        operation: @escaping (AntigravityHookInstallationManager) throws -> AntigravityHookInstallationStatus
+    ) {
+        isAntigravityHookSetupBusy = true
+        onStatusMessage?(userMessage)
+
+        Task { [weak self] in
+            guard let self else { return }
+
+            defer { self.isAntigravityHookSetupBusy = false }
+
+            do {
+                let status = try operation(self.antigravityHookInstallationManager)
+                self.antigravityHookStatus = status
+                self.intentStore.setIntent(intent, for: .antigravity)
+                if status.managedHooksPresent {
+                    self.onStatusMessage?("Antigravity hooks are installed and ready.")
+                } else {
+                    self.onStatusMessage?("Antigravity hooks are not installed.")
+                }
+            } catch {
+                self.onStatusMessage?("Antigravity hook update failed: \(error.localizedDescription)")
             }
         }
     }

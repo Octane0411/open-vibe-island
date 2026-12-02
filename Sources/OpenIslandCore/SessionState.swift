@@ -74,7 +74,8 @@ public struct SessionState: Equatable, Sendable {
                 openCodeMetadata: payload.openCodeMetadata?.isEmpty == true ? nil : payload.openCodeMetadata,
                 cursorMetadata: payload.cursorMetadata?.isEmpty == true ? nil : payload.cursorMetadata,
                 piMetadata: payload.piMetadata?.isEmpty == true ? nil : payload.piMetadata,
-                hermesMetadata: payload.hermesMetadata?.isEmpty == true ? nil : payload.hermesMetadata
+                hermesMetadata: payload.hermesMetadata?.isEmpty == true ? nil : payload.hermesMetadata,
+                antigravityMetadata: payload.antigravityMetadata?.isEmpty == true ? nil : payload.antigravityMetadata
             )
             session.isRemote = payload.isRemote
             session.isHookManaged = payload.origin == .live
@@ -203,6 +204,15 @@ public struct SessionState: Equatable, Sendable {
             if let jumpTarget = payload.jumpTarget {
                 session.jumpTarget = jumpTarget
             }
+            session.updatedAt = payload.timestamp
+            upsert(session)
+
+        case let .antigravitySessionMetadataUpdated(payload):
+            guard var session = sessionsByID[payload.sessionID] else {
+                return
+            }
+
+            session.antigravityMetadata = payload.antigravityMetadata.isEmpty ? nil : payload.antigravityMetadata
             session.updatedAt = payload.timestamp
             upsert(session)
 

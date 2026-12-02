@@ -375,6 +375,8 @@ Jump-back metadata (terminal app, terminal session ID, TTY) is read from the age
 | Gemini CLI | All events | Bridge default |
 | Grok Build | All managed events | **45 seconds** |
 | ZCode | All managed events | **45 seconds** (shared Claude-format path) |
+| Hermes | All managed events | **45 seconds** |
+| Antigravity | All managed events | **10 seconds** (8 s client timeout) |
 | Pi / Oh My Pi | Heartbeat liveness | **45 seconds** |
 
 ---
@@ -524,6 +526,42 @@ Or use **Settings → Setup → Hermes** in the app.
 
 ---
 
+## Antigravity Hooks (`--source antigravity`)
+
+**Payload type**: `AntigravityHookPayload`
+**Sources**: [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift), [`Sources/OpenIslandCore/AntigravityHookInstaller.swift`](../Sources/OpenIslandCore/AntigravityHookInstaller.swift)
+
+Google Antigravity (Antigravity 2.0 Desktop, Antigravity IDE, and `agy` CLI) loads named hook configurations from `~/.gemini/config/hooks.json`. Open Island registers its managed handlers under the `"open-island"` key so unrelated user hooks remain intact.
+
+### Events (managed install)
+
+| Event | Matcher | Current OpenIsland behavior |
+|---|---|---|
+| `SessionStart` | — | Creates or restores the Antigravity session with workspace and jump metadata |
+| `PreInvocation` | — | Unwraps `<USER_REQUEST>` / strips `<ADDITIONAL_METADATA>` from `lastUserInput` and marks the session running |
+| `PostToolUse` | `*` | Updates live tool activity or failure summary without blocking execution |
+| `PostInvocation` | — | Marks tool-chain progress while the turn stays running |
+| `Stop` | — | Settles the turn; maps `terminationReason == "USER_CANCELED"` to `isInterrupt: true` and reads the latest completed `PLANNER_RESPONSE` from `transcriptPath` when available |
+
+`PreToolUse` is also decoded and handled as observation-only if configured manually, but is **not** registered in the managed install so Open Island never interferes with Antigravity's native tool-execution policy.
+
+### Lifecycle / liveness notes
+
+- Antigravity hooks run synchronously, so managed entries use a 10 s hook timeout and an 8 s bridge client timeout (fail-open).
+- Antigravity does not emit a `SessionEnd` hook. Terminal `agy` CLI sessions stay alive via process discovery (`agy`), while TTY-less Antigravity Desktop / IDE sessions follow `com.google.antigravity` running state with a 10-minute completed staleness window.
+
+### Install / uninstall
+
+```bash
+swift run OpenIslandSetup installAntigravity
+swift run OpenIslandSetup statusAntigravity
+swift run OpenIslandSetup uninstallAntigravity
+```
+
+Or use **Settings → Setup → Antigravity** in the app.
+
+---
+
 ## Terminal Auto-detection
 
 The hook process infers the terminal type from environment variables at runtime:
@@ -552,6 +590,8 @@ For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript qu
 | [`Sources/OpenIslandCore/GeminiHooks.swift`](../Sources/OpenIslandCore/GeminiHooks.swift) | Gemini CLI payload model, terminal detection, metadata helpers |
 | [`Sources/OpenIslandCore/GrokHooks.swift`](../Sources/OpenIslandCore/GrokHooks.swift) | Grok Build payload model, terminal detection, lifecycle summaries |
 | [`Sources/OpenIslandCore/GrokHookInstaller.swift`](../Sources/OpenIslandCore/GrokHookInstaller.swift) | Writes `~/.grok/hooks/open-island.json` |
+| [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift) | Antigravity payload model, prompt unwrapping, transcript reader, terminal detection |
+| [`Sources/OpenIslandCore/AntigravityHookInstaller.swift`](../Sources/OpenIslandCore/AntigravityHookInstaller.swift) | Writes the `"open-island"` block in `~/.gemini/config/hooks.json` |
 | [`Sources/OpenIslandCore/PiHooks.swift`](../Sources/OpenIslandCore/PiHooks.swift) | Pi/OMP payload model and session metadata helpers |
 | [`Sources/OpenIslandCore/PiExtensionInstallationManager.swift`](../Sources/OpenIslandCore/PiExtensionInstallationManager.swift) | Installs and removes the runtime-specific TypeScript extension |
 | [`Sources/OpenIslandCore/PiSessionRegistry.swift`](../Sources/OpenIslandCore/PiSessionRegistry.swift) | Persists recent Pi and OMP sessions |

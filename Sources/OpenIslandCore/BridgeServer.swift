@@ -488,6 +488,8 @@ public final class BridgeServer: @unchecked Sendable {
             handlePiHook(payload, from: clientID)
         case let .processHermesHook(payload):
             handleHermesHook(payload, from: clientID)
+        case let .processAntigravityHook(payload):
+            handleAntigravityHook(payload, from: clientID)
         }
     }
 
@@ -2036,6 +2038,174 @@ public final class BridgeServer: @unchecked Sendable {
                 GeminiSessionMetadataUpdated(
                     sessionID: payload.sessionID,
                     geminiMetadata: merged,
+                    timestamp: .now
+                )
+            )
+        )
+    }
+
+    private func handleAntigravityHook(_ payload: AntigravityHookPayload, from clientID: UUID) {
+        switch payload.hookEventName {
+        case .sessionStart:
+            let metadata = payload.defaultAntigravityMetadata()
+            emit(
+                .sessionStarted(
+                    SessionStarted(
+                        sessionID: payload.sessionID,
+                        title: payload.sessionTitle,
+                        tool: .antigravity,
+                        origin: .live,
+                        initialPhase: .completed,
+                        summary: payload.implicitSummary(),
+                        timestamp: .now,
+                        jumpTarget: payload.defaultJumpTarget,
+                        antigravityMetadata: metadata.isEmpty ? nil : metadata
+                    )
+                )
+            )
+            send(.response(.acknowledged), to: clientID)
+
+        case .preInvocation:
+            ensureAntigravitySessionExists(for: payload)
+            synchronizeAntigravityJumpTarget(for: payload)
+            synchronizeAntigravityMetadata(for: payload)
+            emit(
+                .activityUpdated(
+                    SessionActivityUpdated(
+                        sessionID: payload.sessionID,
+                        summary: payload.implicitSummary(),
+                        phase: .running,
+                        timestamp: .now
+                    )
+                )
+            )
+            send(.response(.acknowledged), to: clientID)
+
+        case .preToolUse, .postToolUse, .postInvocation:
+            ensureAntigravitySessionExists(for: payload)
+            synchronizeAntigravityJumpTarget(for: payload)
+            synchronizeAntigravityMetadata(for: payload)
+            emit(
+                .activityUpdated(
+                    SessionActivityUpdated(
+                        sessionID: payload.sessionID,
+                        summary: payload.implicitSummary(),
+                        phase: .running,
+                        timestamp: .now
+                    )
+                )
+            )
+            send(.response(.acknowledged), to: clientID)
+
+        case .stop:
+            ensureAntigravitySessionExists(for: payload)
+            synchronizeAntigravityJumpTarget(for: payload)
+            let assistantReply: String? = payload.isUserCanceled
+                ? nil
+                : payload.transcriptPath.flatMap { AntigravityTranscriptReader.latestAssistantReply(at: $0) }
+            synchronizeAntigravityMetadata(for: payload, assistantReply: assistantReply)
+            emit(
+                .sessionCompleted(
+                    SessionCompleted(
+                        sessionID: payload.sessionID,
+                        summary: payload.implicitSummary(assistantMessage: assistantReply),
+                        timestamp: .now,
+                        isInterrupt: payload.isUserCanceled ? true : nil
+                    )
+                )
+            )
+            send(.response(.acknowledged), to: clientID)
+        }
+    }
+
+    private func ensureAntigravitySessionExists(for payload: AntigravityHookPayload) {
+        if let existing = localState.session(id: payload.sessionID), !existing.isSessionEnded {
+            return
+        }
+
+        let metadata = payload.defaultAntigravityMetadata()
+        emit(
+            .sessionStarted(
+                SessionStarted(
+                    sessionID: payload.sessionID,
+                    title: payload.sessionTitle,
+                    tool: .antigravity,
+                    origin: .live,
+                    initialPhase: .running,
+                    summary: payload.implicitSummary(),
+                    timestamp: .now,
+                    jumpTarget: payload.defaultJumpTarget,
+                    antigravityMetadata: metadata.isEmpty ? nil : metadata
+                )
+            )
+        )
+    }
+
+    private func synchronizeAntigravityJumpTarget(for payload: AntigravityHookPayload) {
+        guard let existingSession = localState.session(id: payload.sessionID) else {
+            return
+        }
+
+        let jumpTarget = Self.mergeJumpTargetPreservingExistingResolvedFields(
+            incoming: payload.defaultJumpTarget,
+            existing: existingSession.jumpTarget
+        )
+
+        guard existingSession.jumpTarget != jumpTarget else {
+            return
+        }
+
+        emit(
+            .jumpTargetUpdated(
+                JumpTargetUpdated(
+                    sessionID: payload.sessionID,
+                    jumpTarget: jumpTarget,
+                    timestamp: .now
+                )
+            )
+        )
+    }
+
+    private func synchronizeAntigravityMetadata(
+        for payload: AntigravityHookPayload,
+        assistantReply: String? = nil
+    ) {
+        guard let existingSession = localState.session(id: payload.sessionID) else {
+            return
+        }
+
+        let existing = existingSession.antigravityMetadata
+        let update = payload.defaultAntigravityMetadata(assistantReply: assistantReply)
+
+        let startingFreshTurn = payload.hookEventName == .preInvocation
+            && (existingSession.phase == .completed
+                || (update.lastUserPrompt != nil && update.lastUserPrompt != existing?.lastUserPrompt))
+
+        let merged = AntigravitySessionMetadata(
+            transcriptPath: update.transcriptPath ?? existing?.transcriptPath,
+            artifactDirectoryPath: update.artifactDirectoryPath ?? existing?.artifactDirectoryPath,
+            modelName: update.modelName ?? existing?.modelName,
+            initialUserPrompt: existing?.initialUserPrompt ?? update.initialUserPrompt ?? update.lastUserPrompt,
+            lastUserPrompt: update.lastUserPrompt ?? existing?.lastUserPrompt,
+            lastAssistantMessage: startingFreshTurn
+                ? nil
+                : (update.lastAssistantMessage ?? existing?.lastAssistantMessage),
+            lastAssistantMessageBody: startingFreshTurn
+                ? nil
+                : (update.lastAssistantMessageBody ?? existing?.lastAssistantMessageBody),
+            currentTool: payload.hookEventName == .preToolUse ? update.currentTool : nil,
+            currentToolInputPreview: payload.hookEventName == .preToolUse ? update.currentToolInputPreview : nil
+        )
+
+        guard !merged.isEmpty, existing != merged else {
+            return
+        }
+
+        emit(
+            .antigravitySessionMetadataUpdated(
+                AntigravitySessionMetadataUpdated(
+                    sessionID: payload.sessionID,
+                    antigravityMetadata: merged,
                     timestamp: .now
                 )
             )

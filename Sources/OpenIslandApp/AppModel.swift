@@ -140,6 +140,11 @@ final class AppModel {
     var hermesHookStatus: HermesHookInstallationStatus? { hooks.hermesHookStatus }
     var hermesHookStatusTitle: String { hooks.hermesHookStatusTitle }
     var hermesHookStatusSummary: String { hooks.hermesHookStatusSummary }
+    var antigravityHooksInstalled: Bool { hooks.antigravityHooksInstalled }
+    var isAntigravityHookSetupBusy: Bool { hooks.isAntigravityHookSetupBusy }
+    var antigravityHookStatus: AntigravityHookInstallationStatus? { hooks.antigravityHookStatus }
+    var antigravityHookStatusTitle: String { hooks.antigravityHookStatusTitle }
+    var antigravityHookStatusSummary: String { hooks.antigravityHookStatusSummary }
     var kimiHooksInstalled: Bool { hooks.kimiHooksInstalled }
     var isKimiHookSetupBusy: Bool { hooks.isKimiHookSetupBusy }
     var kimiHookStatus: KimiHookInstallationStatus? { hooks.kimiHookStatus }
@@ -188,6 +193,7 @@ final class AppModel {
             || hooks.grokHooksInstalled
             || hooks.zcodeHooksInstalled
             || hooks.hermesHooksInstalled
+            || hooks.antigravityHooksInstalled
             || hooks.piExtensionInstalled
             || hooks.ohMyPiExtensionInstalled
     }
@@ -228,6 +234,9 @@ final class AppModel {
     func uninstallZcodeHooks() { hooks.uninstallZcodeHooks() }
     func installHermesHooks() { hooks.installHermesHooks() }
     func uninstallHermesHooks() { hooks.uninstallHermesHooks() }
+    func refreshAntigravityHookStatus() { hooks.refreshAntigravityHookStatus() }
+    func installAntigravityHooks() { hooks.installAntigravityHooks() }
+    func uninstallAntigravityHooks() { hooks.uninstallAntigravityHooks() }
     func refreshPiExtensionStatuses() { hooks.refreshPiExtensionStatuses() }
     func installPiExtension() { hooks.installPiExtension() }
     func uninstallPiExtension() { hooks.uninstallPiExtension() }
@@ -1613,6 +1622,7 @@ final class AppModel {
                 case let .cursorSessionMetadataUpdated(p): return p.sessionID
                 case let .piSessionMetadataUpdated(p): return p.sessionID
                 case let .hermesSessionMetadataUpdated(p): return p.sessionID
+                case let .antigravitySessionMetadataUpdated(p): return p.sessionID
                 case let .sessionHeartbeat(p): return p.sessionID
                 case let .actionableStateResolved(p): return p.sessionID
                 }
@@ -1749,6 +1759,7 @@ final class AppModel {
             if self.hooks.shouldAutoInstall(.grok) { self.installGrokHooks() }
             if self.hooks.shouldAutoInstall(.zcode) { self.installZcodeHooks() }
             if self.hooks.shouldAutoInstall(.hermes) { self.installHermesHooks() }
+            if self.hooks.shouldAutoInstall(.antigravity) { self.installAntigravityHooks() }
             if self.hooks.shouldAutoInstall(.claudeUsageBridge) { self.installClaudeUsageBridge() }
 
             // Run health checks after install to detect stale paths, conflicts, etc.
@@ -1910,6 +1921,11 @@ final class AppModel {
             return payload.piMetadata.lastAssistantMessage ?? "Pi session metadata updated."
         case let .hermesSessionMetadataUpdated(payload):
             return payload.hermesMetadata.lastAssistantMessage ?? "Hermes session metadata updated."
+        case let .antigravitySessionMetadataUpdated(payload):
+            if let currentTool = payload.antigravityMetadata.currentTool {
+                return "Antigravity is running \(currentTool)."
+            }
+            return payload.antigravityMetadata.lastAssistantMessage ?? "Antigravity session metadata updated."
         case let .sessionHeartbeat(payload):
             return "Heartbeat received for session \(payload.sessionID)."
         case let .actionableStateResolved(payload):

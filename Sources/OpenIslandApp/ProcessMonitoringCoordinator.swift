@@ -58,6 +58,7 @@ final class ProcessMonitoringCoordinator {
     private static let openCodeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let conductorStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let hermesStalenessTimeout: TimeInterval = 600  // 10 minutes
+    private static let antigravityStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let piHeartbeatTimeout: TimeInterval = 45
 
     static func monitoringPollInterval(
@@ -388,6 +389,8 @@ final class ProcessMonitoringCoordinator {
             payload.sessionID
         case let .hermesSessionMetadataUpdated(payload):
             payload.sessionID
+        case let .antigravitySessionMetadataUpdated(payload):
+            payload.sessionID
         case let .sessionHeartbeat(payload):
             payload.sessionID
         case let .actionableStateResolved(payload):
@@ -404,11 +407,13 @@ final class ProcessMonitoringCoordinator {
     func sessionIDsWithAliveProcesses(
         activeProcesses: [ActiveProcessSnapshot],
         isCodexAppRunning: Bool,
-        isOpenCodeAppRunning: Bool? = nil
+        isOpenCodeAppRunning: Bool? = nil,
+        isAntigravityAppRunning: Bool? = nil
     ) -> Set<String> {
         var aliveIDs: Set<String> = []
         let sessions = state.sessions
         let isOpenCodeAppRunning = isOpenCodeAppRunning ?? Self.isOpenCodeDesktopAppRunning()
+        let isAntigravityAppRunning = isAntigravityAppRunning ?? Self.isAntigravityAppRunning()
 
         // Codex CLI sessions: match by session ID directly.
         let codexProcessIDs = Set(
@@ -574,7 +579,7 @@ final class ProcessMonitoringCoordinator {
         var hasUnmatchedGrokProcess = false
 
         for process in grokProcesses {
-            switch uniqueTrackedGrokSession(
+            switch uniqueTrackedTTYOrCWDSession(
                 for: process,
                 sessions: trackedGrokSessions,
                 claimedSessionIDs: claimedGrokSessionIDs
@@ -702,6 +707,54 @@ final class ProcessMonitoringCoordinator {
             }
         }
 
+        // Antigravity sessions: span both `agy` CLI (TTY-attached terminal
+        // sessions) and Antigravity Desktop / IDE (TTY-less Electron sessions).
+        // Antigravity hooks do not emit SessionEnd, so terminal sessions follow
+        // `agy` CLI processes while desktop/IDE sessions follow app liveness
+        // and expire completed turns after a staleness window.
+        let antigravityProcesses = activeProcesses.filter { $0.tool == .antigravity }
+        let trackedAntigravitySessions = sessions.filter {
+            $0.tool == .antigravity && !$0.isDemoSession && !$0.isSessionEnded
+        }
+        var claimedAntigravityIDs: Set<String> = []
+        var hasUnmatchedAntigravityProcess = false
+
+        for process in antigravityProcesses {
+            switch uniqueTrackedTTYOrCWDSession(
+                for: process,
+                sessions: trackedAntigravitySessions,
+                claimedSessionIDs: claimedAntigravityIDs
+            ) {
+            case .matched(let matched):
+                aliveIDs.insert(matched.id)
+                claimedAntigravityIDs.insert(matched.id)
+            case .ambiguous:
+                hasUnmatchedAntigravityProcess = true
+            case .rejectedConflict:
+                break
+            }
+        }
+
+        if hasUnmatchedAntigravityProcess || (!antigravityProcesses.isEmpty && claimedAntigravityIDs.isEmpty) {
+            for session in trackedAntigravitySessions
+            where !claimedAntigravityIDs.contains(session.id)
+                && normalizedTTYForMatching(session.jumpTarget?.terminalTTY) != nil {
+                aliveIDs.insert(session.id)
+            }
+        }
+
+        if isAntigravityAppRunning {
+            for session in trackedAntigravitySessions
+            where !claimedAntigravityIDs.contains(session.id)
+                && normalizedTTYForMatching(session.jumpTarget?.terminalTTY) == nil {
+                let isStale = session.phase == .completed
+                    && session.updatedAt.addingTimeInterval(Self.antigravityStalenessTimeout) < Date.now
+                if !isStale {
+                    aliveIDs.insert(session.id)
+                }
+            }
+        }
+
         // Synthetic sessions: always alive if the process exists.
         let syntheticSessions = sessions.filter { isSyntheticClaudeSession($0) }
         for session in syntheticSessions {
@@ -719,7 +772,7 @@ final class ProcessMonitoringCoordinator {
 
     /// Same matching strategy as OpenCode: unique TTY (+ optional CWD check),
     /// then unique CWD. No blind single-session attach without a signal.
-    private func uniqueTrackedGrokSession(
+    private func uniqueTrackedTTYOrCWDSession(
         for process: ActiveProcessSnapshot,
         sessions: [AgentSession],
         claimedSessionIDs: Set<String>
@@ -1496,6 +1549,12 @@ final class ProcessMonitoringCoordinator {
         }
     }
 
+    static func isAntigravityAppRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.bundleIdentifier == "com.google.antigravity"
+        }
+    }
+
     private func processIdentityKey(_ process: ActiveProcessSnapshot) -> String {
         [
             process.sessionID,
@@ -1608,6 +1667,8 @@ final class ProcessMonitoringCoordinator {
             return "RustRover"
         case "conductor":
             return "Conductor"
+        case "antigravity", "antigravity.app":
+            return "Antigravity"
         default:
             return nil
         }
@@ -1658,6 +1719,8 @@ final class ProcessMonitoringCoordinator {
             return "ZCode \(session.id.prefix(8))"
         case .hermes:
             return "Hermes \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity \(session.id.prefix(8))"
         }
     }
 }

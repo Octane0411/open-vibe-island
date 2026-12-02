@@ -16,6 +16,7 @@ public struct SessionStarted: Equatable, Codable, Sendable {
     public var cursorMetadata: CursorSessionMetadata?
     public var piMetadata: PiSessionMetadata?
     public var hermesMetadata: HermesSessionMetadata?
+    public var antigravityMetadata: AntigravitySessionMetadata?
     public var isRemote: Bool
 
     public init(
@@ -34,6 +35,7 @@ public struct SessionStarted: Equatable, Codable, Sendable {
         cursorMetadata: CursorSessionMetadata? = nil,
         piMetadata: PiSessionMetadata? = nil,
         hermesMetadata: HermesSessionMetadata? = nil,
+        antigravityMetadata: AntigravitySessionMetadata? = nil,
         isRemote: Bool = false
     ) {
         self.sessionID = sessionID
@@ -51,6 +53,7 @@ public struct SessionStarted: Equatable, Codable, Sendable {
         self.cursorMetadata = cursorMetadata
         self.piMetadata = piMetadata
         self.hermesMetadata = hermesMetadata
+        self.antigravityMetadata = antigravityMetadata
         self.isRemote = isRemote
     }
 }
@@ -262,6 +265,22 @@ public struct HermesSessionMetadataUpdated: Equatable, Codable, Sendable {
         self.timestamp = timestamp
     }
 }
+
+public struct AntigravitySessionMetadataUpdated: Equatable, Codable, Sendable {
+    public var sessionID: String
+    public var antigravityMetadata: AntigravitySessionMetadata
+    public var timestamp: Date
+
+    public init(
+        sessionID: String,
+        antigravityMetadata: AntigravitySessionMetadata,
+        timestamp: Date
+    ) {
+        self.sessionID = sessionID
+        self.antigravityMetadata = antigravityMetadata
+        self.timestamp = timestamp
+    }
+}
 public struct SessionHeartbeat: Equatable, Codable, Sendable {
     public var sessionID: String
     public var timestamp: Date
@@ -309,6 +328,7 @@ public enum AgentEvent: Equatable, Codable, Sendable {
     case cursorSessionMetadataUpdated(CursorSessionMetadataUpdated)
     case piSessionMetadataUpdated(PiSessionMetadataUpdated)
     case hermesSessionMetadataUpdated(HermesSessionMetadataUpdated)
+    case antigravitySessionMetadataUpdated(AntigravitySessionMetadataUpdated)
     case sessionHeartbeat(SessionHeartbeat)
     case actionableStateResolved(ActionableStateResolved)
 
@@ -327,6 +347,7 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         case cursorSessionMetadataUpdated
         case piSessionMetadataUpdated
         case hermesSessionMetadataUpdated
+        case antigravitySessionMetadataUpdated
         case sessionHeartbeat
         case actionableStateResolved
     }
@@ -345,6 +366,7 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         case cursorSessionMetadataUpdated
         case piSessionMetadataUpdated
         case hermesSessionMetadataUpdated
+        case antigravitySessionMetadataUpdated
         case sessionHeartbeat
         case actionableStateResolved
     }
@@ -391,6 +413,10 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         case .hermesSessionMetadataUpdated:
             self = .hermesSessionMetadataUpdated(
                 try container.decode(HermesSessionMetadataUpdated.self, forKey: .hermesSessionMetadataUpdated)
+            )
+        case .antigravitySessionMetadataUpdated:
+            self = .antigravitySessionMetadataUpdated(
+                try container.decode(AntigravitySessionMetadataUpdated.self, forKey: .antigravitySessionMetadataUpdated)
             )
         case .sessionHeartbeat:
             self = .sessionHeartbeat(
@@ -446,6 +472,9 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         case let .hermesSessionMetadataUpdated(payload):
             try container.encode(EventType.hermesSessionMetadataUpdated, forKey: .type)
             try container.encode(payload, forKey: .hermesSessionMetadataUpdated)
+        case let .antigravitySessionMetadataUpdated(payload):
+            try container.encode(EventType.antigravitySessionMetadataUpdated, forKey: .type)
+            try container.encode(payload, forKey: .antigravitySessionMetadataUpdated)
         case let .sessionHeartbeat(payload):
             try container.encode(EventType.sessionHeartbeat, forKey: .type)
             try container.encode(payload, forKey: .sessionHeartbeat)
