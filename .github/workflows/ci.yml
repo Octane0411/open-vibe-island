@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches:
@@ -41,3 +42,13 @@ jobs:
       # Bundle structure is verified inside package-app.sh itself.
       # No separate verify step needed — the script exits non-zero on
       # missing files.
+
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: open-island-macos
+          path: |
+            output/package/Open Island.dmg
+            output/package/Open Island.zip
+          retention-days: 14
+          if-no-files-found: error
