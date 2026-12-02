@@ -13,12 +13,25 @@ on:
       - 'chore/**'
       - 'investigate/**'
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   harness:
-    runs-on: macos-26
+    # macos-15 pre-installs Xcode 26.x (Swift 6.2+) with better runner availability than macos-26.
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          xcode_app="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$xcode_app" ]]; then
+            echo "Selecting $xcode_app"
+            sudo xcode-select -s "$xcode_app/Contents/Developer"
+          fi
 
       - name: Show Swift Version
         run: swift --version
@@ -27,9 +40,18 @@ jobs:
         run: zsh scripts/harness.sh ci
 
   package-verify:
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          xcode_app="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -n "$xcode_app" ]]; then
+            echo "Selecting $xcode_app"
+            sudo xcode-select -s "$xcode_app/Contents/Developer"
+          fi
+          swift --version
 
       - name: Install dependencies
         run: |
