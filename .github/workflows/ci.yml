@@ -19,8 +19,8 @@ concurrency:
 
 jobs:
   harness:
-    # macos-15 pre-installs Xcode 26.x (Swift 6.2+) with better runner availability than macos-26.
-    runs-on: macos-15
+    # macos-15-intel avoids GitHub's macOS arm64 capacity queue while still providing Xcode 26 (Swift 6.2+).
+    runs-on: macos-15-intel
 
     steps:
       - uses: actions/checkout@v4
@@ -40,7 +40,7 @@ jobs:
         run: zsh scripts/harness.sh ci
 
   package-verify:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -59,6 +59,9 @@ jobs:
           pip3 install --break-system-packages Pillow
 
       - name: Build and package
+        env:
+          # Build Universal (arm64 + x86_64) on Intel runner so Apple Silicon Macs run natively.
+          OPEN_ISLAND_UNIVERSAL: "true"
         run: zsh scripts/package-app.sh
 
       # Bundle structure is verified inside package-app.sh itself.
