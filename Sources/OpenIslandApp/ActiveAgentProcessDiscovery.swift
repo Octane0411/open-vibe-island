@@ -843,8 +843,12 @@ struct ActiveAgentProcessDiscovery {
             return false
         }
 
+        // Antigravity CLI (`agy`) reports through the Gemini hook path, so its
+        // process keeps those sessions alive the same way.
         return firstToken == "gemini"
             || firstToken.hasSuffix("/gemini")
+            || firstToken == "agy"
+            || firstToken.hasSuffix("/agy")
             || lowered.contains("/bin/gemini")
             || lowered.contains("/google/gemini-cli")
             || lowered.contains("/@google/gemini-cli")
