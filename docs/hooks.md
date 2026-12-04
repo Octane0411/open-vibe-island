@@ -330,6 +330,27 @@ Setting `interrupt: true` terminates the current agent turn immediately.
 
 ---
 
+## Antigravity CLI Hooks (`--source antigravity-cli`)
+
+**Payload type**: `AntigravityCLIHookPayload`, translated to `GeminiHookPayload`
+**Source**: [`Sources/OpenIslandCore/AntigravityCLIHooks.swift`](../Sources/OpenIslandCore/AntigravityCLIHooks.swift)
+
+Antigravity CLI (`agy`) is the successor to Gemini CLI. It loads named hook definitions from the global file `~/.gemini/config/hooks.json` ([Antigravity hooks docs](https://antigravity.google/docs/hooks/)). Install with `swift run OpenIslandSetup installAntigravityCLI`. The installer owns only the `open-island-antigravity-cli` definition, backs up the file before changing it, and refuses to rewrite a file that uses HuJSON comments or trailing commas.
+
+The hook translates each event into the Gemini CLI lifecycle, so sessions use the existing Gemini session path and appear as Gemini CLI sessions:
+
+| `agy` event | Gemini event | Notes |
+|---|---|---|
+| `SessionStart` | `SessionStart` | Fires once per new conversation |
+| `PreInvocation` with `invocationNum` 0 | `BeforeAgent` | Later model calls in the same turn are ignored |
+| `Stop` with `fullyIdle` not `false` | `AfterAgent` | The reply preview is the last `PLANNER_RESPONSE` in the last 256 KiB of `transcriptPath` |
+
+Antigravity.app and the Antigravity IDE load the same hooks file. Events whose `transcriptPath` or `artifactDirectoryPath` is outside `~/.gemini/antigravity-cli/` are ignored. That covers `agy` run in a terminal and editors that embed `agy` over ACP. The jump target is the host app found from the hook's process ancestry. Process discovery treats a running `agy` process like a `gemini` process, so a long turn is not ended by the hook-managed liveness fallback.
+
+The hook writes `{}` to stdout before contacting the bridge, so `agy` behaves the same when Open Island is not running. It never returns a decision.
+
+---
+
 ## Pi and Oh My Pi Extensions
 
 **Payload type**: `PiHookPayload`
@@ -373,6 +394,7 @@ Jump-back metadata (terminal app, terminal session ID, TTY) is read from the age
 | Claude Code | `PermissionRequest` | **24 hours** (awaits human approval) |
 | Claude Code | All other events | **45 seconds** |
 | Gemini CLI | All events | Bridge default |
+| Antigravity CLI | All managed events | **10 seconds** (bridge send capped at 8 seconds) |
 | Grok Build | All managed events | **45 seconds** |
 | ZCode | All managed events | **45 seconds** (shared Claude-format path) |
 | Pi / Oh My Pi | Heartbeat liveness | **45 seconds** |
@@ -550,6 +572,8 @@ For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript qu
 | [`Sources/OpenIslandCore/CodexHooks.swift`](../Sources/OpenIslandCore/CodexHooks.swift) | Codex payload model, output encoder, terminal detection |
 | [`Sources/OpenIslandCore/ClaudeHooks.swift`](../Sources/OpenIslandCore/ClaudeHooks.swift) | Claude Code payload model, directive types, output encoder |
 | [`Sources/OpenIslandCore/GeminiHooks.swift`](../Sources/OpenIslandCore/GeminiHooks.swift) | Gemini CLI payload model, terminal detection, metadata helpers |
+| [`Sources/OpenIslandCore/AntigravityCLIHooks.swift`](../Sources/OpenIslandCore/AntigravityCLIHooks.swift) | Antigravity CLI payload model and translation to Gemini events |
+| [`Sources/OpenIslandCore/AntigravityCLIHookInstaller.swift`](../Sources/OpenIslandCore/AntigravityCLIHookInstaller.swift) | Adds and removes the managed definition in `~/.gemini/config/hooks.json` |
 | [`Sources/OpenIslandCore/GrokHooks.swift`](../Sources/OpenIslandCore/GrokHooks.swift) | Grok Build payload model, terminal detection, lifecycle summaries |
 | [`Sources/OpenIslandCore/GrokHookInstaller.swift`](../Sources/OpenIslandCore/GrokHookInstaller.swift) | Writes `~/.grok/hooks/open-island.json` |
 | [`Sources/OpenIslandCore/PiHooks.swift`](../Sources/OpenIslandCore/PiHooks.swift) | Pi/OMP payload model and session metadata helpers |

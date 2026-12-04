@@ -17,6 +17,7 @@ struct OpenIslandHooksCLI {
         case codebuddy
         case cursor
         case gemini
+        case antigravityCLI = "antigravity-cli"
         case kimi
         case grok
         case zcode
@@ -26,7 +27,7 @@ struct OpenIslandHooksCLI {
             switch self {
             case .claude, .qoder, .qwen, .factory, .droid, .codebuddy, .kimi, .zcode:
                 return true
-            case .codex, .cursor, .gemini, .grok, .hermes:
+            case .codex, .cursor, .gemini, .antigravityCLI, .grok, .hermes:
                 return false
             }
         }
@@ -113,6 +114,19 @@ struct OpenIslandHooksCLI {
                 payload.terminalApp = payload.terminalApp ?? HostAppResolver.hostAppName()
 
                 _ = try? client.send(.processGeminiHook(payload), timeout: 45)
+            case .antigravityCLI:
+                // agy expects a JSON object on stdout; answer before talking to
+                // the bridge so a slow or missing app never changes agy's run.
+                FileHandle.standardOutput.write(AntigravityCLIHooks.passThroughOutput)
+
+                let hookInput = try decoder.decode(AntigravityCLIHookPayload.self, from: input)
+                guard var payload = AntigravityCLIHooks.geminiPayload(from: hookInput) else {
+                    return
+                }
+                payload = payload.withRuntimeContext(environment: ProcessInfo.processInfo.environment)
+                payload.terminalApp = payload.terminalApp ?? HostAppResolver.hostAppName()
+
+                _ = try? client.send(.processGeminiHook(payload), timeout: 8)
             case .grok:
                 var payload = try decoder
                     .decode(GrokHookPayload.self, from: input)
