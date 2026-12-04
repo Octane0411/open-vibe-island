@@ -90,7 +90,7 @@ public enum AntigravityCLIHooks {
             cwd: cwd,
             hookEventName: .sessionStart,
             sessionID: sessionID,
-            transcriptPath: nonEmpty(input.transcriptPath)
+            transcriptPath: localPath(input.transcriptPath, homeDirectory: homeDirectory)
         )
 
         switch input.hookEventName {
@@ -117,14 +117,18 @@ public enum AntigravityCLIHooks {
     static func isCLIEvent(_ input: AntigravityCLIHookPayload, homeDirectory: URL) -> Bool {
         let directory = dataDirectory(home: homeDirectory).path
         return [input.transcriptPath, input.artifactDirectoryPath]
-            .compactMap { nonEmpty($0) }
-            .map { URL(fileURLWithPath: expandingTilde($0, home: homeDirectory)).standardizedFileURL.path }
+            .compactMap { localPath($0, homeDirectory: homeDirectory) }
             .contains { $0 == directory || $0.hasPrefix(directory + "/") }
     }
 
-    private static func expandingTilde(_ path: String, home: URL) -> String {
-        guard path == "~" || path.hasPrefix("~/") else { return path }
-        return home.path + path.dropFirst()
+    /// Expands a leading `~` and standardizes the path, so the value used for
+    /// the CLI check is also the one the transcript reader opens.
+    private static func localPath(_ path: String?, homeDirectory: URL) -> String? {
+        guard var path = nonEmpty(path) else { return nil }
+        if path == "~" || path.hasPrefix("~/") {
+            path = homeDirectory.path + path.dropFirst()
+        }
+        return URL(fileURLWithPath: path).standardizedFileURL.path
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

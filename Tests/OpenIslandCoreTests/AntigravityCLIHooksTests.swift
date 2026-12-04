@@ -76,9 +76,22 @@ struct AntigravityCLIHooksTests {
     }
 
     @Test
-    func expandsTildeInPaths() {
-        let path = "~/.gemini/antigravity-cli/brain/conv-1/transcript.jsonl"
-        #expect(map(input("SessionStart", transcriptPath: path)) != nil)
+    func readsReplyFromTildeTranscriptPath() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agy-home-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let logs = home.appendingPathComponent(".gemini/antigravity-cli/brain/conv-1/logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        try Data(#"{"type":"PLANNER_RESPONSE","content":"from disk"}"#.utf8)
+            .write(to: logs.appendingPathComponent("transcript.jsonl"))
+
+        let stop = AntigravityCLIHooks.geminiPayload(
+            from: input("Stop", transcriptPath: "~/.gemini/antigravity-cli/brain/conv-1/logs/transcript.jsonl", fullyIdle: true),
+            homeDirectory: home
+        )
+
+        #expect(stop?.transcriptPath == logs.appendingPathComponent("transcript.jsonl").standardizedFileURL.path)
+        #expect(stop?.promptResponse == "from disk")
     }
 
     @Test
