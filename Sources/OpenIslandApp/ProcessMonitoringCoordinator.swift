@@ -547,6 +547,66 @@ final class ProcessMonitoringCoordinator {
             }
         }
 
+        // Antigravity spans three surfaces (Desktop app, IDE, CLI `agy`) sharing
+        // `~/.gemini/config/hooks.json`. Keep each tracked session alive while its
+        // owning surface has a live process (or running macOS app bundle).
+        let trackedAntigravitySessions = sessions.filter {
+            $0.tool == .antigravity && !$0.isDemoSession && !$0.isSessionEnded
+        }
+        if !trackedAntigravitySessions.isEmpty {
+            let antigravityProcesses = activeProcesses.filter { $0.tool == .antigravity }
+            let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let hasDesktop = runningBundleIDs.contains(AntigravityRuntime.desktopBundleIdentifier)
+                || antigravityProcesses.contains { $0.terminalApp == AntigravityRuntime.desktopAppName }
+            let hasIDE = runningBundleIDs.contains(AntigravityRuntime.ideBundleIdentifier)
+                || antigravityProcesses.contains { $0.terminalApp == AntigravityRuntime.ideAppName }
+            let cliProcesses = antigravityProcesses.filter {
+                $0.terminalApp != AntigravityRuntime.desktopAppName
+                    && $0.terminalApp != AntigravityRuntime.ideAppName
+            }
+
+            let cliSessions = trackedAntigravitySessions.filter {
+                $0.antigravityMetadata?.surface == .cli
+            }
+            var claimedCLISessionIDs: Set<String> = []
+            var hasUnmatchedCLIProcess = false
+            for process in cliProcesses {
+                switch uniqueTrackedGrokSession(
+                    for: process,
+                    sessions: cliSessions,
+                    claimedSessionIDs: claimedCLISessionIDs
+                ) {
+                case .matched(let matched):
+                    aliveIDs.insert(matched.id)
+                    claimedCLISessionIDs.insert(matched.id)
+                case .ambiguous:
+                    hasUnmatchedCLIProcess = true
+                case .rejectedConflict:
+                    break
+                }
+            }
+            if hasUnmatchedCLIProcess || (!cliProcesses.isEmpty && claimedCLISessionIDs.isEmpty) {
+                for session in cliSessions where !claimedCLISessionIDs.contains(session.id) {
+                    aliveIDs.insert(session.id)
+                }
+            }
+
+            for session in trackedAntigravitySessions {
+                switch session.antigravityMetadata?.surface ?? .desktop {
+                case .desktop:
+                    if hasDesktop {
+                        aliveIDs.insert(session.id)
+                    }
+                case .ide:
+                    if hasIDE {
+                        aliveIDs.insert(session.id)
+                    }
+                case .cli:
+                    break
+                }
+            }
+        }
+
         // ZCode sessions are hook-managed and all share one Electron app
         // process, so per-session UUIDs cannot be recovered from ps/lsof.
         // Same conservative fallback as Kimi: while any zcode process exists,
@@ -1654,6 +1714,8 @@ final class ProcessMonitoringCoordinator {
             return "Pi \(session.id.prefix(8))"
         case .ohMyPi:
             return "Oh My Pi \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity \(session.id.prefix(8))"
         case .zcode:
             return "ZCode \(session.id.prefix(8))"
         case .hermes:

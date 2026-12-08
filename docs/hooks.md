@@ -1,6 +1,6 @@
 # Hook System
 
-OpenIsland receives lifecycle events from managed hook CLIs and runtime extensions. Codex, Claude-family agents, Gemini CLI, Grok Build, Kimi CLI, and ZCode invoke `OpenIslandHooks`; Pi and Oh My Pi load a TypeScript extension. Both paths forward typed payloads to the app over its Unix socket. Hook sources that support blocking can receive directives on stdout; Pi-family extensions are fire-and-forget.
+OpenIsland receives lifecycle events from managed hook CLIs and runtime extensions. Codex, Claude-family agents, Gemini CLI, Antigravity, Grok Build, Kimi CLI, and ZCode invoke `OpenIslandHooks`; Pi and Oh My Pi load a TypeScript extension. Both paths forward typed payloads to the app over its Unix socket. Hook sources that support blocking can receive directives on stdout; Pi-family extensions are fire-and-forget.
 
 ## Architecture
 
@@ -330,6 +330,55 @@ Setting `interrupt: true` terminates the current agent turn immediately.
 
 ---
 
+## Antigravity Hooks (`--source antigravity`)
+
+**Payload type**: `AntigravityHookPayload`
+**Sources**: [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift), [`Sources/OpenIslandCore/AntigravityHookInstallationManager.swift`](../Sources/OpenIslandCore/AntigravityHookInstallationManager.swift), [`Sources/OpenIslandCore/AntigravityReplyReader.swift`](../Sources/OpenIslandCore/AntigravityReplyReader.swift)
+
+Google Antigravity loads global named hook definitions from `~/.gemini/config/hooks.json` across all three runtime surfaces — **Antigravity Desktop App** (`~/.gemini/antigravity`), **Antigravity CLI (`agy`)** (`~/.gemini/antigravity-cli`), and **Antigravity IDE** (`~/.gemini/antigravity-ide`). Open Island manages a single top-level key named `"open-island-antigravity"`, backs up `hooks.json` before modifying it, preserves all other user hook definitions, and refuses to rewrite HuJSON files that contain comments or trailing commas.
+
+### Events (managed install)
+
+| Event | Matcher | Stdout pass-through | Current OpenIsland behavior |
+|---|---|---|---|
+| `SessionStart` | — (flat) | `{}` | Creates or re-opens the Antigravity session with workspace, surface, and jump target |
+| `PreInvocation` | — (flat) | `{}` | Marks the turn running, records the latest prompt (unwrapping `<USER_REQUEST>` if present), model name, and `initialNumSteps` for reply correlation |
+| `PreToolUse` | `*` (grouped) | `{"decision":"allow"}` | Shows the active tool name and concise input preview; for `ask_question`, surfaces a non-blocking `.waitingForAnswer` question card. `"allow"` delegates to Antigravity's own permission policy (it does not auto-approve) |
+| `PostToolUse` | `*` (grouped) | `{}` | Clears the active tool badge and transitions `.waitingForAnswer` back to `.running` |
+| `Stop` | — (flat) | `{"decision":"allow"}` | Keeps the session running when `fullyIdle` is `false`; marks the turn completed when `fullyIdle` is `true` (setting `isInterrupt` for `USER_CANCELED`) and reads the final `PLANNER_RESPONSE` from the tail of the verified local transcript |
+
+`PostInvocation` is not installed by default to avoid spawning an extra synchronous subprocess on every model step, though the payload decoder accepts it if configured manually.
+
+### Surface detection & jump-back
+
+Open Island identifies the surface from `transcriptPath` / `artifactDirectoryPath` (falling back to `ANTIGRAVITY_APP_DATA_DIR`, bundle identifier `com.google.antigravity` / `com.google.antigravity.ide`, or terminal environment variables):
+
+- **Desktop (`Antigravity.app`)**: Skips AppleScript terminal probing for minimal latency; clicking a session activates `com.google.antigravity`.
+- **CLI (`agy`)**: Enriches terminal app, TTY, session ID, title, and `tmux` target so clicking returns to the originating terminal/pane.
+- **IDE**: Resolves the host app from process ancestry (falling back to `Antigravity IDE`).
+
+### Transcript reply capture & restart recovery
+
+Antigravity `Stop` payloads do not carry the assistant message inline and may flush the final `PLANNER_RESPONSE` shortly after the hook fires. For non-error completions, `BridgeServer` correlates the `Stop` against the active turn (`executionNum` and observed prompt) and reads up to 256 KiB from the tail of `transcript.jsonl` / `transcript_full.jsonl` inside the surface's verified `<dataDir>/brain/<conversationId>/` directory (rejecting symlinks and traversal). If the reply is not on disk yet, it retries asynchronously with bounded backoff. Internal thinking and tool output are excluded.
+
+Recent sessions are persisted in `antigravity-session-registry.json` for 24-hour restart recovery. Unreadable registries are preserved on disk and reported rather than overwritten.
+
+### Fail-open stdout contract
+
+`OpenIslandHooks --source antigravity --event <Event>` always emits a valid pass-through JSON object on stdout — including when Open Island is not running, the local socket times out (1.5 s client cap inside a 5 s hook timeout), decoding fails, or `OPEN_ISLAND_SKIP_HOOKS=1` is set — so Antigravity continues normally without reporting a hook error.
+
+### Install / uninstall
+
+```bash
+swift run OpenIslandSetup installAntigravity
+swift run OpenIslandSetup statusAntigravity
+swift run OpenIslandSetup uninstallAntigravity
+```
+
+Or use **Settings → Setup → Antigravity** in the app.
+
+---
+
 ## Pi and Oh My Pi Extensions
 
 **Payload type**: `PiHookPayload`
@@ -373,6 +422,7 @@ Jump-back metadata (terminal app, terminal session ID, TTY) is read from the age
 | Claude Code | `PermissionRequest` | **24 hours** (awaits human approval) |
 | Claude Code | All other events | **45 seconds** |
 | Gemini CLI | All events | Bridge default |
+| Antigravity | All managed events | **5 seconds** (bridge send capped at 1.5 s, always emits pass-through JSON) |
 | Grok Build | All managed events | **45 seconds** |
 | ZCode | All managed events | **45 seconds** (shared Claude-format path) |
 | Pi / Oh My Pi | Heartbeat liveness | **45 seconds** |
@@ -550,6 +600,10 @@ For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript qu
 | [`Sources/OpenIslandCore/CodexHooks.swift`](../Sources/OpenIslandCore/CodexHooks.swift) | Codex payload model, output encoder, terminal detection |
 | [`Sources/OpenIslandCore/ClaudeHooks.swift`](../Sources/OpenIslandCore/ClaudeHooks.swift) | Claude Code payload model, directive types, output encoder |
 | [`Sources/OpenIslandCore/GeminiHooks.swift`](../Sources/OpenIslandCore/GeminiHooks.swift) | Gemini CLI payload model, terminal detection, metadata helpers |
+| [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift) | Antigravity payload model (Desktop / CLI / IDE), surface detection, `ask_question` HITL card |
+| [`Sources/OpenIslandCore/AntigravityHookInstallationManager.swift`](../Sources/OpenIslandCore/AntigravityHookInstallationManager.swift) | Manages `"open-island-antigravity"` inside `~/.gemini/config/hooks.json` |
+| [`Sources/OpenIslandCore/AntigravityReplyReader.swift`](../Sources/OpenIslandCore/AntigravityReplyReader.swift) | Bounded, symlink-safe tail reader and turn correlator for Antigravity transcripts |
+| [`Sources/OpenIslandCore/AntigravitySessionRegistry.swift`](../Sources/OpenIslandCore/AntigravitySessionRegistry.swift) | Persists recent Antigravity sessions for 24-hour restart recovery |
 | [`Sources/OpenIslandCore/GrokHooks.swift`](../Sources/OpenIslandCore/GrokHooks.swift) | Grok Build payload model, terminal detection, lifecycle summaries |
 | [`Sources/OpenIslandCore/GrokHookInstaller.swift`](../Sources/OpenIslandCore/GrokHookInstaller.swift) | Writes `~/.grok/hooks/open-island.json` |
 | [`Sources/OpenIslandCore/PiHooks.swift`](../Sources/OpenIslandCore/PiHooks.swift) | Pi/OMP payload model and session metadata helpers |

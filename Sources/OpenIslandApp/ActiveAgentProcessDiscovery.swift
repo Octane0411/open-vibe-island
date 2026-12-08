@@ -78,7 +78,8 @@ struct ActiveAgentProcessDiscovery {
             if process.terminalTTY == nil
                 && !isOpenCodeProcess(command: process.command)
                 && !isHermesProcess(command: process.command)
-                && !isZcodeProcess(command: process.command) {
+                && !isZcodeProcess(command: process.command)
+                && antigravityProcessSurface(command: process.command) == nil {
                 continue
             }
 
@@ -220,6 +221,42 @@ struct ActiveAgentProcessDiscovery {
                     terminalTTY: process.terminalTTY,
                     terminalApp: terminalApp(for: process, processesByPID: processesByPID)
                 ))
+                continue
+            }
+
+            if let antigravitySurface = antigravityProcessSurface(command: process.command) {
+                let claimKey = "antigravity:\(antigravitySurface.rawValue):\(process.pid)"
+                guard claimedKeys.insert(claimKey).inserted else {
+                    continue
+                }
+
+                switch antigravitySurface {
+                case .desktop:
+                    snapshots.append(ProcessSnapshot(
+                        tool: .antigravity,
+                        sessionID: nil,
+                        workingDirectory: nil,
+                        terminalTTY: nil,
+                        terminalApp: AntigravityRuntime.desktopAppName
+                    ))
+                case .ide:
+                    snapshots.append(ProcessSnapshot(
+                        tool: .antigravity,
+                        sessionID: nil,
+                        workingDirectory: nil,
+                        terminalTTY: nil,
+                        terminalApp: AntigravityRuntime.ideAppName
+                    ))
+                case .cli:
+                    let lsofOutput = lsofOutput(pid: process.pid)
+                    snapshots.append(ProcessSnapshot(
+                        tool: .antigravity,
+                        sessionID: nil,
+                        workingDirectory: lsofOutput.flatMap(workingDirectory(from:)),
+                        terminalTTY: process.terminalTTY,
+                        terminalApp: terminalApp(for: process, processesByPID: processesByPID)
+                    ))
+                }
                 continue
             }
 
@@ -589,6 +626,12 @@ struct ActiveAgentProcessDiscovery {
         // VS Code family — check forks BEFORE plain VS Code so fork apps that
         // retain the upstream "Code Helper" naming inside their Electron
         // framework aren't misidentified as VS Code (#415).
+        if lowered.contains("/antigravity ide.app/") {
+            return AntigravityRuntime.ideAppName
+        }
+        if lowered.contains("/antigravity.app/") {
+            return AntigravityRuntime.desktopAppName
+        }
         if lowered.contains("/cursor.app/") {
             return "Cursor"
         }
@@ -835,6 +878,50 @@ struct ActiveAgentProcessDiscovery {
         }
 
         return false
+    }
+
+    /// Matches Antigravity Desktop App, Antigravity IDE, and Antigravity CLI (`agy`)
+    /// executables strictly so unrelated scripts whose arguments mention
+    /// `~/.gemini/antigravity/...` or names like `vagy`/`agyx`/`agy.py` do not match.
+    private func antigravityProcessSurface(command: String) -> AntigravitySurface? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lowered = trimmed.lowercased()
+
+        if lowered.contains("/antigravity ide.app/contents/macos/")
+            && !lowered.contains(" helper") {
+            return .ide
+        }
+        if lowered.contains("/antigravity.app/contents/macos/antigravity")
+            && !lowered.contains(" helper") {
+            return .desktop
+        }
+        if let firstToken = lowered.split(separator: " ").first.map(String.init) {
+            let binaryName = (firstToken as NSString).lastPathComponent
+            if binaryName == "agy", firstToken == "agy" || firstToken.hasSuffix("/agy") {
+                return .cli
+            }
+            if binaryName == "language_server" {
+                let tokens = lowered.split(separator: " ").map(String.init)
+                for (index, token) in tokens.enumerated() {
+                    let value: String?
+                    if token == "--app_data_dir", tokens.indices.contains(index + 1) {
+                        value = tokens[index + 1]
+                    } else if token.hasPrefix("--app_data_dir=") {
+                        value = String(token.dropFirst("--app_data_dir=".count))
+                    } else {
+                        value = nil
+                    }
+                    switch value {
+                    case "antigravity-cli": return .cli
+                    case "antigravity-ide": return .ide
+                    case "antigravity": return .desktop
+                    default: break
+                    }
+                }
+            }
+        }
+        return nil
     }
 
     private func isGeminiProcess(command: String) -> Bool {

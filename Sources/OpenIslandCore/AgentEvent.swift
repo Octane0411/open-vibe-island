@@ -16,6 +16,7 @@ public struct SessionStarted: Equatable, Codable, Sendable {
     public var cursorMetadata: CursorSessionMetadata?
     public var piMetadata: PiSessionMetadata?
     public var hermesMetadata: HermesSessionMetadata?
+    public var antigravityMetadata: AntigravitySessionMetadata?
     public var isRemote: Bool
 
     public init(
@@ -34,6 +35,7 @@ public struct SessionStarted: Equatable, Codable, Sendable {
         cursorMetadata: CursorSessionMetadata? = nil,
         piMetadata: PiSessionMetadata? = nil,
         hermesMetadata: HermesSessionMetadata? = nil,
+        antigravityMetadata: AntigravitySessionMetadata? = nil,
         isRemote: Bool = false
     ) {
         self.sessionID = sessionID
@@ -51,6 +53,7 @@ public struct SessionStarted: Equatable, Codable, Sendable {
         self.cursorMetadata = cursorMetadata
         self.piMetadata = piMetadata
         self.hermesMetadata = hermesMetadata
+        self.antigravityMetadata = antigravityMetadata
         self.isRemote = isRemote
     }
 }
@@ -60,17 +63,20 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
     public var summary: String
     public var phase: SessionPhase
     public var timestamp: Date
+    public var antigravityMetadata: AntigravitySessionMetadata?
 
     public init(
         sessionID: String,
         summary: String,
         phase: SessionPhase,
-        timestamp: Date
+        timestamp: Date,
+        antigravityMetadata: AntigravitySessionMetadata? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
         self.phase = phase
         self.timestamp = timestamp
+        self.antigravityMetadata = antigravityMetadata
     }
 }
 
@@ -116,19 +122,22 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
     /// turn-level completion (`Stop`/`StopFailure`) where the CLI is still
     /// running and waiting for the next user prompt.
     public var isSessionEnd: Bool?
+    public var antigravityMetadata: AntigravitySessionMetadata?
 
     public init(
         sessionID: String,
         summary: String,
         timestamp: Date,
         isInterrupt: Bool? = nil,
-        isSessionEnd: Bool? = nil
+        isSessionEnd: Bool? = nil,
+        antigravityMetadata: AntigravitySessionMetadata? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
         self.timestamp = timestamp
         self.isInterrupt = isInterrupt
         self.isSessionEnd = isSessionEnd
+        self.antigravityMetadata = antigravityMetadata
     }
 }
 

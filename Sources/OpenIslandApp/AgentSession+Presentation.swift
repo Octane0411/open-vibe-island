@@ -180,7 +180,7 @@ extension AgentSession {
             return headline
         }
 
-        guard workspaceName != "/" else {
+        if workspaceName == "/" || (tool == .antigravity && jumpTarget?.workingDirectory == nil) {
             return prompt
         }
 
@@ -214,6 +214,8 @@ extension AgentSession {
             return "Codex"
         case .geminiCLI:
             return "Gemini"
+        case .antigravity:
+            return "Antigravity"
         case .openCode:
             return "OpenCode"
         case .qoder:
@@ -388,11 +390,17 @@ extension AgentSession {
 
     static func currentToolDisplayName(for toolName: String) -> String {
         switch toolName {
-        case "exec_command":
+        case "exec_command", "run_command":
             return "Bash"
         case "Bash":
             return "Bash"
-        case "AskUserQuestion":
+        case "read_file":
+            return "Read"
+        case "write_file":
+            return "Write"
+        case "edit_file":
+            return "Edit"
+        case "AskUserQuestion", "ask_question":
             return "Question"
         case "ExitPlanMode":
             return "Plan"
@@ -400,9 +408,9 @@ extension AgentSession {
             return "Patch"
         case "write_stdin":
             return "Input"
-        case "web_search", "tool_search":
+        case "web_search", "tool_search", "search_web":
             return "Search"
-        case "image_generation", "view_image":
+        case "image_generation", "view_image", "generate_image":
             return "Image"
         case "context_compaction":
             return "Compact"
@@ -410,8 +418,10 @@ extension AgentSession {
             return "Plan"
         case "request_user_input":
             return "Question"
-        case "spawn_agent":
+        case "spawn_agent", "invoke_subagent":
             return "Subagent"
+        case "call_mcp_tool":
+            return "MCP"
         default:
             return humanizedToolName(toolName)
         }
