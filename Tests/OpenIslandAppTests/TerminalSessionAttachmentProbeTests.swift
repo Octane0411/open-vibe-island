@@ -5,6 +5,42 @@ import OpenIslandCore
 
 struct TerminalSessionAttachmentProbeTests {
     @Test
+    func desktopAntigravitySessionIsNotHijackedByGhosttySharingCWD() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let probe = TerminalSessionAttachmentProbe()
+        var session = AgentSession(
+            id: "antigravity:e475e91f-5a2e-42ac-9697-a0e250803e3d",
+            title: "personal",
+            tool: .antigravity,
+            origin: .live,
+            attachmentState: .attached,
+            phase: .completed,
+            summary: AntigravityRuntime.completedTurnSummary,
+            updatedAt: now,
+            jumpTarget: JumpTarget(
+                terminalApp: AntigravityRuntime.desktopAppName,
+                workspaceName: "personal",
+                paneTitle: "Antigravity e475e91f",
+                workingDirectory: "/tmp/personal"
+            ),
+            antigravityMetadata: AntigravitySessionMetadata(surface: .desktop)
+        )
+        session.isHookManaged = true
+
+        let report = probe.sessionResolutionReport(
+            for: [session],
+            ghosttyAvailability: .available(
+                [.init(sessionID: "ghostty-1", workingDirectory: "/tmp/personal", title: "freehand web ~/w/personal")],
+                appIsRunning: true
+            ),
+            terminalAvailability: .available([] as [TerminalSessionAttachmentProbe.TerminalTabSnapshot], appIsRunning: false),
+            now: now
+        )
+
+        #expect(report.resolutions[session.id]?.correctedJumpTarget == nil)
+    }
+
+    @Test
     func ghosttyKeepsOnlyNewestSessionAttachedPerSnapshot() {
         let now = Date(timeIntervalSince1970: 1_000)
         let probe = TerminalSessionAttachmentProbe()

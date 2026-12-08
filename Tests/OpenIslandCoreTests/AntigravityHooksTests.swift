@@ -362,6 +362,47 @@ struct AntigravityHooksTests {
     }
 
     @Test
+    func sessionStartAndRepeatedIdenticalPromptsWithZeroExecutionCompleteCleanly() throws {
+        let fixture = try makeReplyFixture(surface: .desktop)
+        defer { try? FileManager.default.removeItem(at: fixture.home) }
+
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL, antigravityHomeDirectory: fixture.home)
+        try server.start()
+        defer { server.stop() }
+
+        let id = "antigravity:\(conversationID)"
+
+        // Turn 1: SessionStart carries the same prompt as PreInvocation and Stop(executionNum: 0).
+        _ = try runHook(.sessionStart, prompt: "hi", socketURL: socketURL)
+        _ = try runHook(.preInvocation, initialNumSteps: 3, prompt: "hi", socketURL: socketURL)
+        try """
+        {"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":3,"content":"hi"}
+        {"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":4,"content":"First hello"}
+
+        """.write(to: fixture.transcript, atomically: true, encoding: .utf8)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 0, prompt: "hi", socketURL: socketURL)
+
+        let turn1 = try #require(server.sessionStateSnapshotForTests().session(id: id))
+        #expect(turn1.phase == .completed)
+        #expect(turn1.lastAssistantMessageText == "First hello")
+
+        // Turn 2: Repeating the exact same prompt ("hi") with per-turn reset executionNum: 0.
+        _ = try runHook(.preInvocation, initialNumSteps: 5, prompt: "hi", socketURL: socketURL)
+        let existing = try String(contentsOf: fixture.transcript, encoding: .utf8)
+        try (existing + """
+        {"type":"USER_INPUT","source":"USER_EXPLICIT","step_index":5,"content":"hi"}
+        {"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":6,"content":"Second hello"}
+
+        """).write(to: fixture.transcript, atomically: true, encoding: .utf8)
+        _ = try runHook(.stop, fullyIdle: true, executionNumber: 0, prompt: "hi", socketURL: socketURL)
+
+        let turn2 = try #require(server.sessionStateSnapshotForTests().session(id: id))
+        #expect(turn2.phase == .completed)
+        #expect(turn2.lastAssistantMessageText == "Second hello")
+    }
+
+    @Test
     func incompleteReadPreservesLastConfirmedReplyStepIndex() async throws {
         let fixture = try makeReplyFixture(surface: .desktop)
         defer { try? FileManager.default.removeItem(at: fixture.home) }

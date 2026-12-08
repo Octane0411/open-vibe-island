@@ -84,6 +84,25 @@ struct AntigravitySessionRegistryTests {
         #expect(server.sessionStateSnapshotForTests().session(id: id)?.summary == AntigravityRuntime.completedTurnSummary)
     }
 
+    @Test
+    func restorableDesktopSessionRepairsHijackedTerminalJumpTarget() {
+        var session = makeSession("antigravity:e475e91f-5a2e-42ac-9697-a0e250803e3d", phase: .completed)
+        session.antigravityMetadata = AntigravitySessionMetadata(surface: .desktop)
+        session.jumpTarget = JumpTarget(
+            terminalApp: "Ghostty",
+            workspaceName: "personal",
+            paneTitle: "unrelated tab",
+            workingDirectory: "/tmp/personal",
+            terminalSessionID: "ghostty-123"
+        )
+
+        let restored = AntigravitySessionRegistry.restorableSession(session)
+        #expect(restored.jumpTarget?.terminalApp == AntigravityRuntime.desktopAppName)
+        #expect(restored.jumpTarget?.terminalSessionID == nil)
+        #expect(restored.jumpTarget?.workingDirectory == "/tmp/personal")
+        #expect(restored.jumpTarget?.workspaceName == "personal")
+    }
+
     private func makeSession(
         _ id: String,
         phase: SessionPhase = .running,

@@ -58,6 +58,19 @@ public final class AntigravitySessionRegistry: @unchecked Sendable {
     public static func restorableSession(_ snapshot: AgentSession) -> AgentSession {
         var session = snapshot
         session.isHookManaged = true
+        if session.antigravityMetadata?.surface == .desktop,
+           let target = session.jumpTarget,
+           target.terminalApp != AntigravityRuntime.desktopAppName {
+            let shortID = session.id
+                .replacingOccurrences(of: "antigravity:", with: "")
+                .prefix(8)
+            session.jumpTarget = JumpTarget(
+                terminalApp: AntigravityRuntime.desktopAppName,
+                workspaceName: target.workspaceName,
+                paneTitle: "Antigravity \(shortID)",
+                workingDirectory: target.workingDirectory
+            )
+        }
         session.markAntigravityDisconnected()
         return session
     }

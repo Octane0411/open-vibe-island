@@ -570,9 +570,17 @@ struct TerminalJumpService {
         return processRunner(cli, [projectPath])
     }
 
-    // The rex CLI ships inside Rex Server, which is not on a GUI app's PATH.
-    private static let rexCLIPath = NSHomeDirectory()
-        + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+    // The rex CLI ships inside Rex.app or Rex Server, neither of which is on a GUI app's PATH.
+    private static let rexCLICandidates = [
+        "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
+        NSHomeDirectory() + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+        "/opt/homebrew/bin/rex",
+        "/usr/local/bin/rex",
+    ]
+
+    private static func resolvedRexCLIPath() -> String? {
+        rexCLICandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
 
     private func jumpToRexBlock(_ target: JumpTarget) -> Bool {
         guard let blockID = target.terminalSessionID, !blockID.isEmpty else {
@@ -699,8 +707,9 @@ struct TerminalJumpService {
     /// launched from a Rex shell, so clear the Rex location variables. Clear
     /// REX_SERVER too, so the CLI always uses its default local server.
     private static func runRex(_ arguments: [String]) -> Data? {
+        guard let cliPath = resolvedRexCLIPath() else { return nil }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: rexCLIPath)
+        process.executableURL = URL(fileURLWithPath: cliPath)
         process.arguments = ["--autostart=false", "--timeout", "2s"] + arguments
         process.environment = ProcessInfo.processInfo.environment.filter {
             !["REX_SESSION", "REX_WINDOW", "REX_BLOCK", "REX_CLIENT", "REX_SERVER"].contains($0.key)

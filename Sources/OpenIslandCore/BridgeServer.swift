@@ -1484,11 +1484,14 @@ public final class BridgeServer: @unchecked Sendable {
         let id = payload.sessionID
         let session = localState.session(id: id)
         let now = Date.now
+        let previous = session?.antigravityMetadata
+        var turn = previous?.turn ?? AntigravityTurnState()
+        let isUnstartedSessionPlaceholder = turn.completedAt == nil
+            && session?.summary.hasPrefix("Started Antigravity session") == true
         let completedCard = session?.phase == .completed
             && session?.isSessionEnded != true
             && session?.summary != AntigravityRuntime.disconnectedSummary
-        let previous = session?.antigravityMetadata
-        var turn = previous?.turn ?? AntigravityTurnState()
+            && !isUnstartedSessionPlaceholder
         if completedCard, turn.completedAt == nil {
             turn.completedAt = session?.updatedAt
         }
@@ -1847,7 +1850,25 @@ public final class BridgeServer: @unchecked Sendable {
 
         if let active = turn.activeExecutionNumber, let incoming = payload.executionNumber {
             guard active == incoming else { return false }
-            return turn.completedExecutionNumber != incoming || matchesNewPrompt
+            return turn.completedExecutionNumber != incoming || matchesNewPrompt || incoming == 0
+        }
+
+        // Antigravity resets `executionNum` to 0 at the start of every new user turn
+        // (only incrementing on Stop-hook continuations within the same turn). Once a
+        // live turn has been opened via PreInvocation/PreToolUse (`!completedCard` and
+        // `turn.startedAt != nil`) and its prompt matches, accept `executionNum == 0`
+        // or omitted execution numbers even when the user repeats the same prompt.
+        if !completedCard, turn.startedAt != nil, turn.activeExecutionNumber == nil {
+            if let incoming = payload.executionNumber {
+                if incoming == 0 {
+                    return true
+                }
+                if let completed = turn.completedExecutionNumber {
+                    return incoming > completed || (incoming == completed && matchesNewPrompt)
+                }
+                return true
+            }
+            return true
         }
 
         if let incoming = payload.executionNumber, let completed = turn.completedExecutionNumber {
@@ -1872,10 +1893,16 @@ public final class BridgeServer: @unchecked Sendable {
         at timestamp: Date
     ) {
         guard let existingSession = session else { return }
-        let merged = Self.mergeJumpTargetPreservingExistingResolvedFields(
-            incoming: payload.jumpTarget,
-            existing: existingSession.jumpTarget
-        )
+        let merged: JumpTarget
+        if payload.surface == .desktop,
+           existingSession.jumpTarget?.terminalApp != AntigravityRuntime.desktopAppName {
+            merged = payload.jumpTarget
+        } else {
+            merged = Self.mergeJumpTargetPreservingExistingResolvedFields(
+                incoming: payload.jumpTarget,
+                existing: existingSession.jumpTarget
+            )
+        }
         guard existingSession.jumpTarget != merged else { return }
         emit(.jumpTargetUpdated(JumpTargetUpdated(
             sessionID: payload.sessionID,
