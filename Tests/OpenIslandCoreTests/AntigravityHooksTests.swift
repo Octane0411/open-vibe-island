@@ -683,4 +683,47 @@ struct AntigravityHooksTests {
         #expect(process.terminationStatus == 0)
         return String(decoding: output, as: UTF8.self)
     }
+
+    @Test
+    func ownsDefinitionRejectsChainedCommandsAndCustomTimeouts() {
+        let baseCommand = AntigravityHookInstaller.hookCommand(
+            for: "/Users/test/Library/Application Support/OpenIsland/bin/OpenIslandHooks",
+            event: .stop
+        )
+        let valid: [String: Any] = [
+            "enabled": true,
+            "Stop": [["type": "command", "command": baseCommand, "timeout": 5]],
+        ]
+        #expect(AntigravityHookInstaller.ownsDefinition(valid))
+
+        let chained: [String: Any] = [
+            "enabled": true,
+            "Stop": [["type": "command", "command": "\(baseCommand) && say done", "timeout": 5]],
+        ]
+        #expect(!AntigravityHookInstaller.ownsDefinition(chained))
+
+        let customTimeout: [String: Any] = [
+            "enabled": true,
+            "Stop": [["type": "command", "command": baseCommand, "timeout": 15]],
+        ]
+        #expect(!AntigravityHookInstaller.ownsDefinition(customTimeout))
+    }
+
+    @Test
+    func missingTranscriptReturnsEmptyForColdStartRecovery() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+            .resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        let result = AntigravityReplyReader.read(
+            homeDirectory: home,
+            surface: .desktop,
+            conversationID: "conv-not-flushed-yet",
+            expectedPrompt: "Hello",
+            startedAt: nil
+        )
+        #expect(result == .empty)
+    }
 }

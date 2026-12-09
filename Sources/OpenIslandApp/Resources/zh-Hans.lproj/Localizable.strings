@@ -225,6 +225,7 @@
 "question.otherPlaceholder" = "输入你的回答…";
 "question.sendReply" = "发送回复";
 "question.sendAnswer" = "提交答案";
+"question.openInApp" = "前往 %@ 回答";
 
 /* Island Panel - Completion */
 "completion.done" = "完成";

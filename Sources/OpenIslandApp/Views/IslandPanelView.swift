@@ -1767,11 +1767,55 @@ private struct IslandSessionRow: View {
 
     // MARK: - Question action area
 
+    @ViewBuilder
     private var questionActionBody: some View {
-        StructuredQuestionPromptView(
-            prompt: session.questionPrompt,
-            lang: lang,
-            onAnswer: { onAnswer?($0) }
+        if session.tool == .antigravity {
+            readOnlyQuestionActionBody
+        } else {
+            StructuredQuestionPromptView(
+                prompt: session.questionPrompt,
+                lang: lang,
+                onAnswer: { onAnswer?($0) }
+            )
+        }
+    }
+
+    private var readOnlyQuestionActionBody: some View {
+        let title = session.questionPrompt?.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let heading = (title?.isEmpty == false ? title : nil) ?? session.summary
+        let extraQuestions = (session.questionPrompt?.questions ?? [])
+            .map { $0.question.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != heading }
+        let targetApp = session.jumpTarget?.terminalApp ?? AntigravityRuntime.desktopAppName
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(heading)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(IslandDesignPalette.Status.waitingForAnswer)
+                .fixedSize(horizontal: false, vertical: true)
+
+            ForEach(extraQuestions, id: \.self) { question in
+                Text(question)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(V6Palette.paper.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Button(lang.t("question.openInApp", targetApp)) {
+                onJump()
+            }
+            .buttonStyle(IslandActionButtonStyle(kind: .primary, expands: true))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(.white.opacity(0.05))
         )
     }
 

@@ -201,11 +201,16 @@ public extension GeminiHookPayload {
         return clipped(stringValue(for: details), limit: 160)
     }
 
-    func withRuntimeContext(environment: [String: String]) -> GeminiHookPayload {
+    func withRuntimeContext(
+        environment: [String: String],
+        allowFocusedTerminalLocator: Bool = true
+    ) -> GeminiHookPayload {
         withRuntimeContext(
             environment: environment,
             currentTTYProvider: { currentTTY() },
-            terminalLocatorProvider: { terminalLocator(for: $0) }
+            terminalLocatorProvider: allowFocusedTerminalLocator
+                ? { terminalLocator(for: $0) }
+                : { _ in (nil, nil, nil) }
         )
     }
 

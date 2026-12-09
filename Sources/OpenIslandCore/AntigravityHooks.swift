@@ -432,7 +432,10 @@ public struct AntigravityHookPayload: Codable, Equatable, Sendable {
                 cwd: workingDirectory ?? "",
                 hookEventName: probeEvent,
                 sessionID: conversationID
-            ).withRuntimeContext(environment: environment)
+            ).withRuntimeContext(
+                environment: environment,
+                allowFocusedTerminalLocator: shouldLocateFocusedTerminal
+            )
 
             copy.terminalApp = copy.terminalApp ?? probe.terminalApp ?? hostAppNameProvider()
             copy.terminalSessionID = copy.terminalSessionID ?? probe.terminalSessionID

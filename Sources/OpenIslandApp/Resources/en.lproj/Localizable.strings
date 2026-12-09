@@ -225,6 +225,7 @@
 "question.otherPlaceholder" = "Type your answer…";
 "question.sendReply" = "Send reply";
 "question.sendAnswer" = "Send answer";
+"question.openInApp" = "Answer in %@";
 
 /* Island Panel - Completion */
 "completion.done" = "Done";

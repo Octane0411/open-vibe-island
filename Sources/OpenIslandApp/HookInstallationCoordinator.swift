@@ -645,6 +645,7 @@ final class HookInstallationCoordinator {
                 self.refreshCodexHookStatus()
                 self.refreshClaudeHookStatus()
                 self.refreshCursorHookStatus()
+                self.refreshAntigravityHookStatus()
             case .success(false):
                 break
             case let .failure(error):
@@ -1152,7 +1153,7 @@ final class HookInstallationCoordinator {
         case .codebuddy: return !codebuddyHooksInstalled
         case .openCode: return openCodePluginStatus?.isCurrent != true
         case .gemini: return !geminiHooksInstalled
-        case .antigravity: return !antigravityHooksInstalled
+        case .antigravity: return !antigravityHasManagedDefinition
         case .kimi: return !kimiHooksInstalled
         case .grok: return !grokHooksInstalled
         case .zcode: return !zcodeHooksInstalled

@@ -1513,6 +1513,11 @@ final class AppModel {
         guard let session = state.session(id: sessionID) else {
             return
         }
+        if session.tool == .antigravity {
+            // Antigravity hooks are fire-and-forget and cannot deliver answers back.
+            jumpToSession(session)
+            return
+        }
 
         dismissNotificationSurfaceIfPresent(for: sessionID)
         state.answerQuestion(sessionID: session.id, response: answer)

@@ -106,6 +106,12 @@ enum AntigravityReplyReader {
 
     static let maxTailBytes = 256 * 1024
 
+    private enum CandidateResolution {
+        case file(URL)
+        case missing
+        case rejected
+    }
+
     static func read(
         homeDirectory: URL,
         surface: AntigravitySurface,
@@ -116,17 +122,25 @@ enum AntigravityReplyReader {
     ) -> ReadResult {
         let prompt = AntigravityHookPayload.unwrapUserRequest(expectedPrompt, limit: 600)
         guard prompt != nil || startedAt != nil else { return .unreadable }
-        guard let url = verifiedTranscriptURL(
+        let url: URL
+        switch resolveTranscriptCandidate(
             homeDirectory: homeDirectory,
             surface: surface,
             conversationID: conversationID,
             suppliedTranscriptPath: suppliedTranscriptPath
-        ) else {
+        ) {
+        case let .file(resolved):
+            url = resolved
+        case .missing:
+            return .empty
+        case .rejected:
             return .unreadable
         }
 
         let descriptor = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
-        guard descriptor >= 0 else { return .unreadable }
+        guard descriptor >= 0 else {
+            return errno == ENOENT ? .empty : .unreadable
+        }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? file.close() }
 
@@ -150,13 +164,13 @@ enum AntigravityReplyReader {
     /// Resolves a verified regular transcript path inside `<dataDir>/brain/<conversationID>/`.
     /// Accepts `transcript.jsonl` or `transcript_full.jsonl` when supplied by the hook,
     /// rejecting symlinks and path traversal segments.
-    private static func verifiedTranscriptURL(
+    private static func resolveTranscriptCandidate(
         homeDirectory: URL,
         surface: AntigravitySurface,
         conversationID: String,
         suppliedTranscriptPath: String?
-    ) -> URL? {
-        guard isSafeConversationID(conversationID) else { return nil }
+    ) -> CandidateResolution {
+        guard isSafeConversationID(conversationID) else { return .rejected }
         let dataDirectory = AntigravityRuntime.dataDirectory(for: surface, home: homeDirectory)
         let brainRoot = dataDirectory
             .appendingPathComponent("brain", isDirectory: true)
@@ -164,7 +178,7 @@ enum AntigravityReplyReader {
         let conversationRoot = brainRoot
             .appendingPathComponent(conversationID, isDirectory: true)
         guard conversationRoot.resolvingSymlinksInPath().path == conversationRoot.path else {
-            return nil
+            return .rejected
         }
 
         let logsDirectory = conversationRoot
@@ -172,17 +186,19 @@ enum AntigravityReplyReader {
         let defaultURL = logsDirectory.appendingPathComponent("transcript.jsonl")
 
         var candidates: [URL] = []
-        if let supplied = suppliedTranscriptPath.flatMap({
-            AntigravityHookPayload.localURL($0, homeDirectory: homeDirectory)
-        }) {
+        let expectedPrefix = conversationRoot.path + "/"
+        if let rawSupplied = suppliedTranscriptPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawSupplied.isEmpty,
+           let supplied = AntigravityHookPayload.localURL(rawSupplied, homeDirectory: homeDirectory) {
             let fileName = supplied.lastPathComponent
-            if fileName == "transcript.jsonl" || fileName == "transcript_full.jsonl" {
-                let resolvedSupplied = supplied.resolvingSymlinksInPath()
-                let expectedPrefix = conversationRoot.path + "/"
-                if resolvedSupplied.path == supplied.path,
-                   resolvedSupplied.path.hasPrefix(expectedPrefix) {
-                    candidates.append(resolvedSupplied)
-                }
+            let resolvedSupplied = supplied.resolvingSymlinksInPath()
+            if supplied.path.hasPrefix(expectedPrefix) && resolvedSupplied.path != supplied.path {
+                return .rejected
+            }
+            if (fileName == "transcript.jsonl" || fileName == "transcript_full.jsonl"),
+               resolvedSupplied.path == supplied.path,
+               resolvedSupplied.path.hasPrefix(expectedPrefix) {
+                candidates.append(resolvedSupplied)
             }
         }
         if !candidates.contains(defaultURL) {
@@ -194,13 +210,21 @@ enum AntigravityReplyReader {
         }
 
         for candidate in candidates {
-            guard candidate.resolvingSymlinksInPath().path == candidate.path else { continue }
+            guard candidate.resolvingSymlinksInPath().path == candidate.path else {
+                return .rejected
+            }
             var info = stat()
-            if lstat(candidate.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
-                return candidate
+            if lstat(candidate.path, &info) == 0 {
+                if info.st_mode & S_IFMT == S_IFREG {
+                    return .file(candidate)
+                }
+                return .rejected
+            }
+            if errno != ENOENT && errno != ENOTDIR {
+                return .rejected
             }
         }
-        return nil
+        return .missing
     }
 
     private static func isSafeConversationID(_ value: String) -> Bool {

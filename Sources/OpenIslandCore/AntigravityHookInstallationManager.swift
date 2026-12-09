@@ -201,17 +201,97 @@ public enum AntigravityHookInstaller {
         }
         let allowedHandlerKeys: Set<String> = ["type", "command", "timeout"]
         guard Set(hook.keys).isSubset(of: allowedHandlerKeys) else { return false }
-        if let type = hook["type"] as? String, type != "command" {
-            return false
+        if let type = hook["type"] {
+            guard let stringType = type as? String, stringType == "command" else {
+                return false
+            }
+        }
+        if let rawTimeout = hook["timeout"] {
+            guard CFGetTypeID(rawTimeout as CFTypeRef) != CFBooleanGetTypeID(),
+                  let timeout = rawTimeout as? Int,
+                  timeout == managedTimeoutSeconds else {
+                return false
+            }
         }
         if let expectedCommand, command == expectedCommand {
             return true
         }
-        let lowered = command.lowercased()
-        guard lowered.contains("--source antigravity") else { return false }
-        return lowered.contains("openislandhooks")
-            || lowered.contains("openislandantigravityhooks")
-            || lowered.contains("open-island-bridge")
+        guard let tokens = parseSingleShellCommand(command),
+              let executable = tokens.first else {
+            return false
+        }
+        let executableName = URL(fileURLWithPath: executable).lastPathComponent.lowercased()
+        let allowedExecutables: Set<String> = [
+            "openislandhooks",
+            "openislandantigravityhooks",
+            "open-island-bridge",
+        ]
+        guard allowedExecutables.contains(executableName) else { return false }
+        let args = Array(tokens.dropFirst())
+        if args == ["--source", "antigravity"] {
+            return true
+        }
+        if args.count == 4,
+           args[0] == "--source",
+           args[1] == "antigravity",
+           args[2] == "--event",
+           AntigravityHookEvent(rawValue: args[3]) != nil {
+            return true
+        }
+        return false
+    }
+
+    private static func parseSingleShellCommand(_ command: String) -> [String]? {
+        var tokens: [String] = []
+        var current = ""
+        var hasToken = false
+        var inSingleQuotes = false
+        var index = command.startIndex
+
+        while index < command.endIndex {
+            let ch = command[index]
+            if inSingleQuotes {
+                if ch == "'" {
+                    inSingleQuotes = false
+                } else {
+                    current.append(ch)
+                }
+                index = command.index(after: index)
+                continue
+            }
+
+            switch ch {
+            case "'":
+                inSingleQuotes = true
+                hasToken = true
+            case " ", "\t":
+                if hasToken {
+                    tokens.append(current)
+                    current = ""
+                    hasToken = false
+                }
+            case "\\":
+                let next = command.index(after: index)
+                guard next < command.endIndex else { return nil }
+                let escaped = command[next]
+                guard escaped != "\n" && escaped != "\r" else { return nil }
+                current.append(escaped)
+                hasToken = true
+                index = next
+            case "&", "|", ";", "`", "$", "(", ")", "<", ">", "\n", "\r", "\"":
+                return nil
+            default:
+                current.append(ch)
+                hasToken = true
+            }
+            index = command.index(after: index)
+        }
+
+        guard !inSingleQuotes else { return nil }
+        if hasToken {
+            tokens.append(current)
+        }
+        return tokens
     }
 
     private static func loadRootObject(from data: Data?) throws -> [String: Any] {
