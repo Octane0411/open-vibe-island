@@ -168,7 +168,7 @@ struct AntigravityHooksTests {
         let server = BridgeServer(
             socketURL: socketURL,
             antigravityHomeDirectory: fixture.home,
-            antigravityReplyPollDelays: [0.02, 0.04, 0.04, 0.08, 0.1, 0.2, 0.2],
+            antigravityReplyPollDelays: Array(repeating: 0.05, count: 100),
             onAntigravityReplyPoll: { _ in polls.increment() }
         )
         try server.start()
@@ -412,7 +412,7 @@ struct AntigravityHooksTests {
         let server = BridgeServer(
             socketURL: socketURL,
             antigravityHomeDirectory: fixture.home,
-            antigravityReplyPollDelays: [0.02, 0.04, 0.04, 0.08, 0.1, 0.2],
+            antigravityReplyPollDelays: Array(repeating: 0.05, count: 100),
             onAntigravityReplyPoll: { _ in polls.increment() }
         )
         try server.start()
