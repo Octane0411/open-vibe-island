@@ -84,6 +84,16 @@ struct TerminalJumpService {
             aliases: ["codex.app"]
         ),
         TerminalAppDescriptor(
+            displayName: AntigravityRuntime.desktopAppName,
+            bundleIdentifier: AntigravityRuntime.desktopBundleIdentifier,
+            aliases: ["antigravity", "antigravity.app"]
+        ),
+        TerminalAppDescriptor(
+            displayName: AntigravityRuntime.ideAppName,
+            bundleIdentifier: AntigravityRuntime.ideBundleIdentifier,
+            aliases: ["antigravity ide", "antigravity-ide"]
+        ),
+        TerminalAppDescriptor(
             displayName: "OpenCode.app",
             bundleIdentifier: "ai.opencode.desktop",
             aliases: ["opencode.app", "opencode desktop"]
@@ -205,9 +215,20 @@ struct TerminalJumpService {
     /// `vscodeFamilyCLI` so the two maps cannot drift.
     private static let vscodeFamilyBundleIDs: Set<String> = Set(vscodeFamilyCLI.keys)
 
-    /// Bundle identifiers of terminal emulators that commonly host Zellij,
+    /// Bundle identifiers of standalone desktop agent apps that should not be
+    /// activated as Zellij terminal parents.
+    private static let nonTerminalDesktopAgentBundleIDs: Set<String> = [
+        "com.openai.codex",
+        AntigravityRuntime.desktopBundleIdentifier,
+        "ai.opencode.desktop",
+        "com.anthropic.claudefordesktop",
+    ]
+
+    /// Bundle identifiers of terminals and IDEs that can host Zellij,
     /// derived from `knownApps` so it stays in sync automatically.
-    private static let zellijParentTerminals = knownApps.map(\.bundleIdentifier)
+    private static let zellijParentTerminals = knownApps
+        .map(\.bundleIdentifier)
+        .filter { !nonTerminalDesktopAgentBundleIDs.contains($0) }
 
     private static let ghosttyFocusSettleDelay = 0.08
     private static let ghosttyWindowActivationDelay = 0.04
@@ -369,6 +390,12 @@ struct TerminalJumpService {
 
         if let descriptor {
             switch resolvedBundleIdentifier ?? descriptor.bundleIdentifier {
+            case AntigravityRuntime.desktopBundleIdentifier:
+                try openAction(["-b", AntigravityRuntime.desktopBundleIdentifier])
+                return "Activated Antigravity.app."
+            case AntigravityRuntime.ideBundleIdentifier:
+                try openAction(["-b", AntigravityRuntime.ideBundleIdentifier])
+                return "Activated Antigravity IDE."
             case "ai.opencode.desktop":
                 try openAction(["-b", "ai.opencode.desktop"])
                 return "Activated OpenCode.app."
@@ -545,9 +572,17 @@ struct TerminalJumpService {
         return processRunner(cli, [projectPath])
     }
 
-    // The rex CLI ships inside Rex Server, which is not on a GUI app's PATH.
-    private static let rexCLIPath = NSHomeDirectory()
-        + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+    // The rex CLI ships inside Rex.app or Rex Server, neither of which is on a GUI app's PATH.
+    private static let rexCLICandidates = [
+        "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
+        NSHomeDirectory() + "/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+        "/opt/homebrew/bin/rex",
+        "/usr/local/bin/rex",
+    ]
+
+    private static func resolvedRexCLIPath() -> String? {
+        rexCLICandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
 
     private func jumpToRexBlock(_ target: JumpTarget) -> Bool {
         guard let blockID = target.terminalSessionID, !blockID.isEmpty else {
@@ -674,8 +709,9 @@ struct TerminalJumpService {
     /// launched from a Rex shell, so clear the Rex location variables. Clear
     /// REX_SERVER too, so the CLI always uses its default local server.
     private static func runRex(_ arguments: [String]) -> Data? {
+        guard let cliPath = resolvedRexCLIPath() else { return nil }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: rexCLIPath)
+        process.executableURL = URL(fileURLWithPath: cliPath)
         process.arguments = ["--autostart=false", "--timeout", "2s"] + arguments
         process.environment = ProcessInfo.processInfo.environment.filter {
             !["REX_SESSION", "REX_WINDOW", "REX_BLOCK", "REX_CLIENT", "REX_SERVER"].contains($0.key)

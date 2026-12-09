@@ -17,6 +17,7 @@ struct OpenIslandHooksCLI {
         case codebuddy
         case cursor
         case gemini
+        case antigravity
         case kimi
         case grok
         case zcode
@@ -26,7 +27,7 @@ struct OpenIslandHooksCLI {
             switch self {
             case .claude, .qoder, .qwen, .factory, .droid, .codebuddy, .kimi, .zcode:
                 return true
-            case .codex, .cursor, .gemini, .grok, .hermes:
+            case .codex, .cursor, .gemini, .antigravity, .grok, .hermes:
                 return false
             }
         }
@@ -34,6 +35,19 @@ struct OpenIslandHooksCLI {
 
     static func main() {
         do {
+            let arguments = Array(CommandLine.arguments.dropFirst())
+            let source = hookSource(arguments: arguments)
+            let explicitAntigravityEvent = source == .antigravity
+                ? antigravityEvent(arguments: arguments)
+                : nil
+            var wroteAntigravityOutput = false
+            defer {
+                if source == .antigravity, !wroteAntigravityOutput {
+                    let fallbackOutput = explicitAntigravityEvent?.passThroughOutput ?? "{\"decision\":\"allow\"}\n"
+                    FileHandle.standardOutput.write(Data(fallbackOutput.utf8))
+                }
+            }
+
             // Allow wrappers to delegate one child process away from Open Island without changing global hook installation.
             // 允许外部控制器只让当前子进程跳过 Open Island hook，不影响全局安装状态。
             if HookSkipConfiguration.shouldSkipHooks(environment: ProcessInfo.processInfo.environment) {
@@ -45,8 +59,6 @@ struct OpenIslandHooksCLI {
                 return
             }
 
-            let arguments = Array(CommandLine.arguments.dropFirst())
-            let source = hookSource(arguments: arguments)
             let sourceString = rawSourceString(arguments: arguments)
             let decoder = JSONDecoder()
             let client = BridgeCommandClient(socketURL: BridgeSocketLocation.currentURL())
@@ -113,6 +125,28 @@ struct OpenIslandHooksCLI {
                 payload.terminalApp = payload.terminalApp ?? HostAppResolver.hostAppName()
 
                 _ = try? client.send(.processGeminiHook(payload), timeout: 45)
+            case .antigravity:
+                let environment = ProcessInfo.processInfo.environment
+                let envBundleID = environment["__CFBundleIdentifier"]
+                let bundleID = (envBundleID == AntigravityRuntime.desktopBundleIdentifier
+                    || envBundleID == AntigravityRuntime.ideBundleIdentifier)
+                    ? envBundleID
+                    : HostAppResolver.hostAppBundleIdentifier()
+                guard let decoded = try AntigravityHookPayload.decode(
+                    from: input,
+                    explicitEvent: explicitAntigravityEvent,
+                    bundleIdentifier: bundleID,
+                    environment: environment
+                ) else {
+                    return
+                }
+                // Always emit Antigravity's valid fail-open JSON response before/after
+                // talking to the local bridge so Antigravity continues its default policy
+                // without reporting a hook error.
+                FileHandle.standardOutput.write(Data(decoded.event.passThroughOutput.utf8))
+                wroteAntigravityOutput = true
+                let enriched = decoded.withRuntimeContext(environment: environment)
+                _ = try? client.send(.processAntigravityHook(enriched), timeout: 1.5)
             case .grok:
                 var payload = try decoder
                     .decode(GrokHookPayload.self, from: input)
@@ -162,6 +196,17 @@ struct OpenIslandHooksCLI {
         }
 
         return .codex
+    }
+
+    private static func antigravityEvent(arguments: [String]) -> AntigravityHookEvent? {
+        var index = 0
+        while index < arguments.count {
+            if arguments[index] == "--event", index + 1 < arguments.count {
+                return AntigravityHookEvent(rawValue: arguments[index + 1])
+            }
+            index += 1
+        }
+        return nil
     }
 
     private static func rawSourceString(arguments: [String]) -> String? {

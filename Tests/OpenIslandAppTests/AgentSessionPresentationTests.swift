@@ -104,6 +104,7 @@ struct AgentSessionPresentationTests {
             (.claudeCode, "Claude"),
             (.codex, "Codex"),
             (.geminiCLI, "Gemini"),
+            (.antigravity, "Antigravity"),
             (.openCode, "OpenCode"),
             (.qoder, "Qoder"),
             (.qwenCode, "Qwen Code"),
@@ -131,6 +132,52 @@ struct AgentSessionPresentationTests {
 
             #expect(session.completionReplyRecipientName == expectedName)
         }
+    }
+
+    @Test
+    func antigravityPresentationUsesToolNamesAndWorkspaceLessHeadline() {
+        var session = AgentSession(
+            id: "antigravity:test",
+            title: "Antigravity",
+            tool: .antigravity,
+            phase: .running,
+            summary: AntigravityRuntime.workingSummary,
+            updatedAt: .now,
+            antigravityMetadata: AntigravitySessionMetadata(
+                surface: .desktop,
+                initialUserPrompt: "Initial prompt",
+                lastUserPrompt: "Follow-up prompt",
+                modelName: "gemini-4",
+                currentTool: "search_web",
+                currentToolInputPreview: "co-op games"
+            )
+        )
+        #expect(session.spotlightHeadlineText == "Initial prompt")
+        #expect(session.spotlightPromptLineText == "You: Follow-up prompt")
+        #expect(session.spotlightActivityLineText == "Search co-op games")
+        #expect(AgentSession.currentToolDisplayName(for: "run_command") == "Bash")
+        #expect(AgentSession.currentToolDisplayName(for: "read_file") == "Read")
+        #expect(AgentSession.currentToolDisplayName(for: "write_file") == "Write")
+        #expect(AgentSession.currentToolDisplayName(for: "edit_file") == "Edit")
+        #expect(AgentSession.currentToolDisplayName(for: "ask_question") == "Question")
+        #expect(AgentSession.currentToolDisplayName(for: "invoke_subagent") == "Subagent")
+        #expect(AgentSession.currentToolDisplayName(for: "call_mcp_tool") == "MCP")
+
+        session.jumpTarget = JumpTarget(
+            terminalApp: AntigravityRuntime.desktopAppName,
+            workspaceName: "my-project",
+            paneTitle: "Antigravity test",
+            workingDirectory: "/tmp/my-project"
+        )
+        #expect(session.spotlightHeadlineText == "my-project · Initial prompt")
+
+        session.phase = .completed
+        session.antigravityMetadata?.currentTool = nil
+        session.antigravityMetadata?.currentToolInputPreview = nil
+        session.antigravityMetadata?.lastAssistantMessage = "Compact answer."
+        session.antigravityMetadata?.lastAssistantMessageBody = "Line 1\n\n- Line 2"
+        #expect(session.spotlightActivityLineText == "Compact answer.")
+        #expect(session.completionAssistantMessageText == "Line 1\n\n- Line 2")
     }
 
     @Test

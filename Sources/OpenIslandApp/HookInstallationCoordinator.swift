@@ -27,6 +27,7 @@ final class HookInstallationCoordinator {
     var openCodePluginStatus: OpenCodePluginInstallationStatus?
     var cursorHookStatus: CursorHookInstallationStatus?
     var geminiHookStatus: GeminiHookInstallationStatus?
+    var antigravityHookStatus: AntigravityHookInstallationStatus?
     var kimiHookStatus: KimiHookInstallationStatus?
     var grokHookStatus: GrokHookInstallationStatus?
     var zcodeHookStatus: ZCodeHookInstallationStatus?
@@ -46,6 +47,7 @@ final class HookInstallationCoordinator {
     var isOpenCodeSetupBusy = false
     var isCursorHookSetupBusy = false
     var isGeminiHookSetupBusy = false
+    var isAntigravityHookSetupBusy = false
     var isKimiHookSetupBusy = false
     var isGrokHookSetupBusy = false
     var isZcodeHookSetupBusy = false
@@ -97,6 +99,14 @@ final class HookInstallationCoordinator {
 
     @ObservationIgnored
     private let geminiHookInstallationManager = GeminiHookInstallationManager()
+
+    @ObservationIgnored
+    private let antigravityHookInstallationManager = AntigravityHookInstallationManager()
+
+    @ObservationIgnored
+    private var antigravityMutationTask: Task<Void, Never>?
+
+    var antigravityHookConfigURL: URL { antigravityHookInstallationManager.hooksURL }
 
     @ObservationIgnored
     private let kimiHookInstallationManager = KimiHookInstallationManager()
@@ -166,6 +176,18 @@ final class HookInstallationCoordinator {
 
     var geminiHooksInstalled: Bool {
         geminiHookStatus?.managedHooksPresent == true
+    }
+
+    var antigravityHooksInstalled: Bool {
+        antigravityHookStatus?.managedHooksPresent == true
+    }
+
+    var antigravityHasManagedDefinition: Bool {
+        antigravityHookStatus?.hasManagedDefinition == true
+    }
+
+    var antigravityHookUpdateAvailable: Bool {
+        antigravityHookStatus?.updateAvailable == true
     }
 
     var kimiHooksInstalled: Bool {
@@ -512,6 +534,42 @@ final class HookInstallationCoordinator {
         return "no managed Hermes hooks"
     }
 
+    var antigravityHookStatusTitle: String {
+        if antigravityHooksInstalled {
+            return "Antigravity hooks installed"
+        }
+
+        if antigravityHasManagedDefinition {
+            return "Antigravity hooks need update"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Hook binary not found"
+        }
+
+        return "Antigravity hooks not installed"
+    }
+
+    var antigravityHookStatusSummary: String {
+        guard antigravityHookStatus != nil else {
+            return "Reading ~/.gemini/config/hooks.json."
+        }
+
+        if antigravityHooksInstalled {
+            return "managed hooks present"
+        }
+
+        if antigravityHasManagedDefinition {
+            return "managed definition present (update or repair required)"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Build OpenIslandHooks before installing."
+        }
+
+        return "no managed Antigravity hooks"
+    }
+
     var codexHookStatusTitle: String {
         if codexHooksInstalled {
             return "Codex hooks installed"
@@ -572,21 +630,35 @@ final class HookInstallationCoordinator {
     func updateHooksBinaryIfNeeded() {
         guard let sourceURL = hooksBinaryURL else { return }
 
-        Task { @MainActor [weak self] in
+        enqueueAntigravityMutation(setBusy: false) { [weak self] in
             guard let self else { return }
-            do {
-                let source = sourceURL
-                let updated = try await Task.detached(priority: .utility) {
-                    try ManagedHooksBinary.updateIfNeeded(from: source)
-                }.value
-                if updated {
-                    self.onStatusMessage?("Hooks binary updated to match the current app version.")
-                    self.refreshCodexHookStatus()
-                    self.refreshClaudeHookStatus()
-                    self.refreshCursorHookStatus()
-                }
-            } catch {
+            let manager = self.antigravityHookInstallationManager
+            let (commonResult, antigravityResult) = await Task.detached(priority: .utility) {
+                let common = Result { try ManagedHooksBinary.updateIfNeeded(from: sourceURL) }
+                let antigravity = Result { try manager.updateIfNeeded(hooksBinaryURL: sourceURL) }
+                return (common, antigravity)
+            }.value
+
+            switch commonResult {
+            case .success(true):
+                self.onStatusMessage?("Hooks binary updated to match the current app version.")
+                self.refreshCodexHookStatus()
+                self.refreshClaudeHookStatus()
+                self.refreshCursorHookStatus()
+                self.refreshAntigravityHookStatus()
+            case .success(false):
+                break
+            case let .failure(error):
                 self.onStatusMessage?("Failed to update hooks binary: \(error.localizedDescription)")
+            }
+
+            switch antigravityResult {
+            case .success(true):
+                self.refreshAntigravityHookStatus()
+            case .success(false):
+                break
+            case let .failure(error):
+                self.onStatusMessage?("Failed to update Antigravity hooks: \(error.localizedDescription)")
             }
         }
     }
@@ -822,6 +894,16 @@ final class HookInstallationCoordinator {
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
                 do {
+                    let status = try self.antigravityHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                    self.antigravityHookStatus = status
+                } catch {
+                    self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
+                }
+            }
+
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
+                do {
                     let status = try self.kimiHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
                     self.kimiHookStatus = status
                 } catch {
@@ -890,6 +972,22 @@ final class HookInstallationCoordinator {
                 self.cursorHookStatus = status
             } catch {
                 self.onStatusMessage?("Failed to read Cursor hook status: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshAntigravityHookStatus() {
+        Task { [weak self] in
+            guard let self else { return }
+            let manager = self.antigravityHookInstallationManager
+            let binaryURL = self.hooksBinaryURL
+            do {
+                let status = try await Task.detached(priority: .utility) {
+                    try manager.status(hooksBinaryURL: binaryURL)
+                }.value
+                self.antigravityHookStatus = status
+            } catch {
+                self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
             }
         }
     }
@@ -1055,6 +1153,7 @@ final class HookInstallationCoordinator {
         case .codebuddy: return !codebuddyHooksInstalled
         case .openCode: return openCodePluginStatus?.isCurrent != true
         case .gemini: return !geminiHooksInstalled
+        case .antigravity: return !antigravityHasManagedDefinition
         case .kimi: return !kimiHooksInstalled
         case .grok: return !grokHooksInstalled
         case .zcode: return !zcodeHooksInstalled
@@ -1084,6 +1183,7 @@ final class HookInstallationCoordinator {
             case .codebuddy: return codebuddyHooksInstalled
             case .openCode: return openCodePluginInstalled
             case .gemini: return geminiHooksInstalled
+            case .antigravity: return antigravityHooksInstalled
             case .kimi: return kimiHooksInstalled
             case .grok: return grokHooksInstalled
             case .zcode: return zcodeHooksInstalled
@@ -1331,6 +1431,23 @@ final class HookInstallationCoordinator {
 
     func uninstallZcodeHooks() {
         updateZcodeHooks(userMessage: "Removing ZCode hooks.", intent: .uninstalled) { manager in
+            try manager.uninstall()
+        }
+    }
+
+    func installAntigravityHooks() {
+        guard let hooksBinaryURL else {
+            onStatusMessage?("Could not find a local OpenIslandHooks binary. Build the package first.")
+            return
+        }
+
+        updateAntigravityHooks(userMessage: "Installing Antigravity hooks.", intent: .installed) { manager in
+            try manager.install(hooksBinaryURL: hooksBinaryURL)
+        }
+    }
+
+    func uninstallAntigravityHooks() {
+        updateAntigravityHooks(userMessage: "Removing Antigravity hooks.", intent: .uninstalled) { manager in
             try manager.uninstall()
         }
     }
@@ -1705,6 +1822,59 @@ final class HookInstallationCoordinator {
                 }
             } catch {
                 self.onStatusMessage?("ZCode hook update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Serializes all writes to `~/.gemini/config/hooks.json` (both startup
+    /// auto-refresh and manual Install/Uninstall actions) so concurrent mutations
+    /// cannot race and trigger spurious `configurationChanged` failures.
+    private func enqueueAntigravityMutation(
+        setBusy: Bool,
+        operation: @escaping @MainActor () async -> Void
+    ) {
+        let previous = antigravityMutationTask
+        if setBusy {
+            isAntigravityHookSetupBusy = true
+        }
+        antigravityMutationTask = Task { @MainActor [weak self] in
+            await previous?.value
+            defer {
+                if setBusy {
+                    self?.isAntigravityHookSetupBusy = false
+                }
+            }
+            await operation()
+        }
+    }
+
+    private func updateAntigravityHooks(
+        userMessage: String,
+        intent: AgentHookIntent,
+        operation: @escaping @Sendable (AntigravityHookInstallationManager) throws -> AntigravityHookInstallationStatus
+    ) {
+        guard !isAntigravityHookSetupBusy else { return }
+        onStatusMessage?(userMessage)
+
+        enqueueAntigravityMutation(setBusy: true) { [weak self] in
+            guard let self else { return }
+            let manager = self.antigravityHookInstallationManager
+            do {
+                let status = try await Task.detached(priority: .utility) {
+                    try operation(manager)
+                }.value
+                self.antigravityHookStatus = status
+                self.intentStore.setIntent(intent, for: .antigravity)
+                if status.managedHooksPresent {
+                    self.onStatusMessage?("Antigravity hooks are installed and ready.")
+                } else if status.hasManagedDefinition {
+                    self.onStatusMessage?("Antigravity hooks were updated, but the helper binary is missing or outdated.")
+                } else {
+                    self.onStatusMessage?("Antigravity hooks are not installed.")
+                }
+            } catch {
+                // Keep any write/verification failure visible rather than reporting success.
+                self.onStatusMessage?("Antigravity hook update failed: \(error.localizedDescription)")
             }
         }
     }

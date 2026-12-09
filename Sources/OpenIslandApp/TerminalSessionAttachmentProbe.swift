@@ -148,6 +148,9 @@ struct TerminalSessionAttachmentProbe {
         let terminalSessions = sessions.filter { normalizedTerminalName(for: $0.jumpTarget?.terminalApp) == "terminal" }
         let itermSessions = sessions.filter { normalizedTerminalName(for: $0.jumpTarget?.terminalApp) == "iterm" }
         let ambiguousSessions = sessions.filter { session in
+            if session.tool == .antigravity && session.antigravityMetadata?.surface != .cli {
+                return false
+            }
             guard let terminalName = normalizedTerminalName(for: session.jumpTarget?.terminalApp) else {
                 return true
             }
@@ -156,6 +159,9 @@ struct TerminalSessionAttachmentProbe {
                 && terminalName != "iterm"
                 && terminalName != "kaku" && terminalName != "wezterm"
                 && terminalName != "rex"
+                && terminalName != "antigravity.app"
+                && terminalName != "antigravity"
+                && terminalName != "antigravity ide"
         }
         let activeProcessesBySessionID = activeProcessesBySessionID(
             for: sessions,

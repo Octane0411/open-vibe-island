@@ -148,6 +148,45 @@ struct TerminalJumpServiceTests {
     }
 
     @Test
+    func antigravityJumpActivatesDesktopApp() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            applicationResolver: { bundleID in
+                bundleID == AntigravityRuntime.desktopBundleIdentifier
+                    ? URL(fileURLWithPath: "/Applications/Antigravity.app")
+                    : nil
+            },
+            appRunningChecker: { $0 == AntigravityRuntime.desktopBundleIdentifier },
+            openAction: { openedArguments.values.append($0) }
+        )
+
+        let result = try service.jump(
+            to: JumpTarget(
+                terminalApp: AntigravityRuntime.desktopAppName,
+                workspaceName: "project",
+                paneTitle: "Antigravity ec33ebf9",
+                workingDirectory: "/tmp/project"
+            )
+        )
+        #expect(result == "Activated Antigravity.app.")
+        #expect(openedArguments.values == [["-b", AntigravityRuntime.desktopBundleIdentifier]])
+    }
+
+    @Test
+    func zellijFallbackChoosesATerminalWhenAntigravityIsRunning() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            appRunningChecker: {
+                $0 == AntigravityRuntime.desktopBundleIdentifier || $0 == "fun.tw93.kaku"
+            },
+            openAction: { openedArguments.values.append($0) }
+        )
+
+        _ = try service.jump(to: JumpTarget(terminalApp: "Zellij", workspaceName: "project", paneTitle: "zellij"))
+        #expect(openedArguments.values == [["-b", "fun.tw93.kaku"]])
+    }
+
+    @Test
     func cursorJumpActivatesRunningAppWithoutWorkspaceReuse() throws {
         let openedArguments = OpenedArgumentsBox()
         let service = TerminalJumpService(

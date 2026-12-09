@@ -37,6 +37,9 @@ private struct SetupCommand {
         case installHermes
         case uninstallHermes
         case statusHermes
+        case installAntigravity
+        case uninstallAntigravity
+        case statusAntigravity
     }
 
     let action: Action
@@ -46,6 +49,7 @@ private struct SetupCommand {
     let grokDirectory: URL
     let zcodeDirectory: URL
     let hermesDirectory: URL
+    let antigravityConfigDirectory: URL
     let hooksBinary: URL?
 
     init(arguments: [String]) throws {
@@ -63,6 +67,7 @@ private struct SetupCommand {
         var grokDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".grok", isDirectory: true)
         var zcodeDirectory = ZCodeHookInstallationManager.defaultDirectory
         var hermesDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".hermes", isDirectory: true)
+        var antigravityConfigDirectory = AntigravityHookInstallationManager.defaultConfigDirectory
 
         var index = 1
         while index < arguments.count {
@@ -116,6 +121,13 @@ private struct SetupCommand {
                 }
                 hermesDirectory = URL(fileURLWithPath: arguments[index]).standardizedFileURL
 
+            case "--antigravity-config-dir":
+                index += 1
+                guard index < arguments.count else {
+                    throw SetupError.missingValue("--antigravity-config-dir")
+                }
+                antigravityConfigDirectory = URL(fileURLWithPath: arguments[index]).standardizedFileURL
+
             default:
                 throw SetupError.unexpectedArgument(arguments[index])
             }
@@ -123,7 +135,7 @@ private struct SetupCommand {
             index += 1
         }
 
-        if (action == .install || action == .installClaude || action == .installKimi || action == .installGrok || action == .installZcode || action == .installHermes), hooksBinary == nil {
+        if (action == .install || action == .installClaude || action == .installKimi || action == .installGrok || action == .installZcode || action == .installHermes || action == .installAntigravity), hooksBinary == nil {
             hooksBinary = HooksBinaryLocator.locate()
         }
 
@@ -133,6 +145,7 @@ private struct SetupCommand {
         self.grokDirectory = grokDirectory
         self.zcodeDirectory = zcodeDirectory
         self.hermesDirectory = hermesDirectory
+        self.antigravityConfigDirectory = antigravityConfigDirectory
         self.hooksBinary = hooksBinary
     }
 
@@ -174,6 +187,12 @@ private struct SetupCommand {
             try uninstallHermes()
         case .statusHermes:
             try statusHermes()
+        case .installAntigravity:
+            try installAntigravity()
+        case .uninstallAntigravity:
+            try uninstallAntigravity()
+        case .statusAntigravity:
+            try statusAntigravity()
         }
     }
 
@@ -438,6 +457,53 @@ private struct SetupCommand {
             print("Manifest: missing")
         }
     }
+
+    private func installAntigravity() throws {
+        guard let hooksBinary else {
+            throw SetupError.usage
+        }
+
+        let manager = AntigravityHookInstallationManager(configDirectory: antigravityConfigDirectory)
+        let status = try manager.install(hooksBinaryURL: hooksBinary)
+
+        print("Installed Open Island Antigravity hooks.")
+        print("Config dir: \(status.configDirectory.path)")
+        print("Hooks file: \(status.hooksURL.path)")
+        print("Hooks binary: \(status.hooksBinaryURL?.path ?? hooksBinary.path)")
+    }
+
+    private func uninstallAntigravity() throws {
+        let manager = AntigravityHookInstallationManager(configDirectory: antigravityConfigDirectory)
+        let status = try manager.uninstall()
+
+        print("Removed Open Island Antigravity hooks.")
+        print("Config dir: \(status.configDirectory.path)")
+        print("Hooks file: \(status.hooksURL.path)")
+        if FileManager.default.fileExists(atPath: status.hooksURL.path) {
+            print("Preserved unrelated hook definitions in hooks.json.")
+        }
+    }
+
+    private func statusAntigravity() throws {
+        let manager = AntigravityHookInstallationManager(configDirectory: antigravityConfigDirectory)
+        let status = try manager.status(hooksBinaryURL: hooksBinary)
+
+        print("Config dir: \(status.configDirectory.path)")
+        print("Hooks file: \(status.hooksURL.path)")
+        print("Managed definition present: \(status.hasManagedDefinition ? "yes" : "no")")
+        print("Managed hooks ready: \(status.managedHooksPresent ? "yes" : "no")")
+        if let resolvedBinary = status.hooksBinaryURL {
+            print("Hooks binary: \(resolvedBinary.path)")
+        } else {
+            print("Hooks binary: missing")
+        }
+        if let manifest = status.manifest {
+            print("Manifest: present")
+            print("Binary path: \(manifest.binaryPath)")
+        } else {
+            print("Manifest: missing")
+        }
+    }
 }
 
 private enum SetupError: Error, LocalizedError {
@@ -468,6 +534,9 @@ private enum SetupError: Error, LocalizedError {
               swift run OpenIslandSetup installHermes [--hooks-binary /abs/path/to/OpenIslandHooks] [--hermes-dir /abs/path/to/.hermes]
               swift run OpenIslandSetup uninstallHermes [--hermes-dir /abs/path/to/.hermes]
               swift run OpenIslandSetup statusHermes [--hooks-binary /abs/path/to/OpenIslandHooks] [--hermes-dir /abs/path/to/.hermes]
+              swift run OpenIslandSetup installAntigravity [--hooks-binary /abs/path/to/OpenIslandHooks] [--antigravity-config-dir /abs/path/to/.gemini/config]
+              swift run OpenIslandSetup uninstallAntigravity [--antigravity-config-dir /abs/path/to/.gemini/config]
+              swift run OpenIslandSetup statusAntigravity [--hooks-binary /abs/path/to/OpenIslandHooks] [--antigravity-config-dir /abs/path/to/.gemini/config]
             """
         case let .missingValue(flag):
             "Missing value for \(flag)"

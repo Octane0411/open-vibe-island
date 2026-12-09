@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum ManagedHooksBinary {
@@ -33,14 +34,29 @@ public enum ManagedHooksBinary {
             withIntermediateDirectories: true
         )
 
-        if resolvedSourceURL != resolvedDestinationURL {
-            if fileManager.fileExists(atPath: resolvedDestinationURL.path) {
-                try fileManager.removeItem(at: resolvedDestinationURL)
-            }
-            try fileManager.copyItem(at: resolvedSourceURL, to: resolvedDestinationURL)
+        if resolvedSourceURL == resolvedDestinationURL {
+            try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: resolvedDestinationURL.path)
+            return resolvedDestinationURL
         }
 
-        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: resolvedDestinationURL.path)
+        let source = resolvedSourceURL.resolvingSymlinksInPath()
+        guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw CocoaError(.fileReadUnknown, userInfo: [NSFilePathErrorKey: source.path])
+        }
+
+        let stagingDirectory = resolvedDestinationURL.deletingLastPathComponent()
+            .appendingPathComponent(".open-island-hooks-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
+        defer { try? fileManager.removeItem(at: stagingDirectory) }
+
+        let staged = stagingDirectory.appendingPathComponent(resolvedDestinationURL.lastPathComponent)
+        try fileManager.copyItem(at: source, to: staged)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: staged.path)
+
+        // Keep the existing executable available until the replacement is ready.
+        guard Darwin.rename(staged.path, resolvedDestinationURL.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         return resolvedDestinationURL
     }
 
@@ -49,9 +65,10 @@ public enum ManagedHooksBinary {
     @discardableResult
     public static func updateIfNeeded(
         from sourceURL: URL,
+        to destinationURL: URL? = nil,
         fileManager: FileManager = .default
     ) throws -> Bool {
-        let installedURL = defaultURL(fileManager: fileManager)
+        let installedURL = (destinationURL ?? defaultURL(fileManager: fileManager)).standardizedFileURL
         guard fileManager.fileExists(atPath: installedURL.path) else {
             return false
         }
@@ -62,9 +79,7 @@ public enum ManagedHooksBinary {
             return false
         }
 
-        try fileManager.removeItem(at: installedURL)
-        try fileManager.copyItem(at: sourceURL, to: installedURL)
-        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: installedURL.path)
+        try install(from: sourceURL, to: installedURL, fileManager: fileManager)
         return true
     }
 
