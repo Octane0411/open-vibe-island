@@ -405,6 +405,25 @@ struct GraphRuntimeCatalogDiscovery:
             serviceTierSupported: false
         ),
         GraphRuntimeModel(
+            id: "minimax:MiniMax-M4",
+            name: "MiniMax-M4",
+            providerID: .minimax,
+            contextWindow: 1_000_000,
+            maxOutputTokens: 262_144,
+            pricingUSDPerMillionTokens: GraphRuntimeTokenPricing(
+                input: 0.80,
+                output: 3.10,
+                cacheRead: 0.05,
+                cacheWrite: nil
+            ),
+            inputModalities: [.text, .image, .video],
+            thinking: [.adaptive],
+            thinkingAlwaysOn: true,
+            reasoningEfforts: [.low, .medium, .high, .xhigh, .max],
+            reasoningEffortDefault: .max,
+            serviceTierSupported: false
+        ),
+        GraphRuntimeModel(
             id: "minimax:MiniMax-M3",
             name: "MiniMax-M3",
             providerID: .minimax,

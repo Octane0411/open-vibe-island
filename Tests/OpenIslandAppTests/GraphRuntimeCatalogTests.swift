@@ -256,7 +256,7 @@ final class GraphRuntimeCatalogTests: XCTestCase {
 
         XCTAssertEqual(
             models.map(\.name),
-            ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+            ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
         )
         XCTAssertEqual(primary.providerID, .minimax)
         XCTAssertEqual(primary.contextWindow, 1_000_000)
@@ -279,6 +279,22 @@ final class GraphRuntimeCatalogTests: XCTestCase {
         )
         XCTAssertEqual(primary.reasoningEffortDefault, .max)
         XCTAssertEqual(primary.serviceTierSupported, false)
+
+        let m4 = try XCTUnwrap(models.first { $0.name == "MiniMax-M4" })
+        XCTAssertEqual(m4.id, "minimax:MiniMax-M4")
+        XCTAssertEqual(m4.providerID, .minimax)
+        XCTAssertEqual(m4.contextWindow, 1_000_000)
+        XCTAssertEqual(m4.maxOutputTokens, 262_144)
+        XCTAssertEqual(
+            m4.pricingUSDPerMillionTokens,
+            GraphRuntimeTokenPricing(input: 0.8, output: 3.1, cacheRead: 0.05, cacheWrite: nil)
+        )
+        XCTAssertEqual(m4.inputModalities, [.text, .image, .video])
+        XCTAssertEqual(m4.thinking, [.adaptive])
+        XCTAssertEqual(m4.thinkingAlwaysOn, true)
+        XCTAssertEqual(m4.reasoningEfforts, [.low, .medium, .high, .xhigh, .max])
+        XCTAssertEqual(m4.reasoningEffortDefault, .max)
+        XCTAssertEqual(m4.serviceTierSupported, false)
 
         XCTAssertEqual(secondary.providerID, .minimax)
         XCTAssertEqual(secondary.contextWindow, 1_000_000)
@@ -351,7 +367,7 @@ final class GraphRuntimeCatalogTests: XCTestCase {
             .map(\.name)
         XCTAssertEqual(
             minimaxModels,
-            ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+            ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
         )
         XCTAssertNotNil(
             snapshot.provider(.minimax)

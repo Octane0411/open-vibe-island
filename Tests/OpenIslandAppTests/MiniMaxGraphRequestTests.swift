@@ -7,7 +7,7 @@ final class MiniMaxGraphRequestTests: XCTestCase {
     func testMiniMaxChoicesAreAvailableBeforeDiscovery() {
         XCTAssertEqual(
             GraphRuntimeCatalogSnapshot.empty.models(for: .minimax).map(\.name),
-            ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+            ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
         )
     }
 
@@ -34,7 +34,9 @@ final class MiniMaxGraphRequestTests: XCTestCase {
                 supportsModelDiscovery: false,
                 supportsAgentProfiles: false
             )
-            for selectedModel in ["", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "saved-custom-model"] {
+            for selectedModel in [
+                "", "MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3", "MiniMax-M2.7", "saved-custom-model",
+            ] {
                 let binding = try GraphRuntimeNodeBindingFactory.make(
                     provider: provider,
                     model: selectedModel,
