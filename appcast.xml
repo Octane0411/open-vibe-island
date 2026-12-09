@@ -7,6 +7,19 @@
         <language>en</language>
         <!-- Items are added by the release workflow. See docs/releasing.md. -->
         <item>
+            <title>Version 1.4.0</title>
+            <sparkle:version>86</sparkle:version>
+            <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <pubDate>Wed, 09 Dec 2026 06:53:52 +0000</pubDate>
+            <enclosure
+                url="https://github.com/Octane0411/open-vibe-island/releases/download/v1.4.0/Open.Island.zip"
+                type="application/octet-stream"
+                sparkle:edSignature="vwHE94ecbHytzbmtPx5eEDWbNB2noXjv/93p9ZgZY/SFgoeEAipoowhl132Q5wxLKeHN0cR0RV3Dy1ecEx7SDw=="
+                length="15480066"
+            />
+        </item>
+        <item>
             <title>Version 1.3.3</title>
             <sparkle:version>85</sparkle:version>
             <sparkle:shortVersionString>1.3.3</sparkle:shortVersionString>
