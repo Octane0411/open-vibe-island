@@ -112,7 +112,11 @@ function terminalFields(): Record<string, string> {
     result.terminal_session_id = env.ITERM_SESSION_ID;
   } else if (env.CMUX_WORKSPACE_ID || env.CMUX_SOCKET_PATH) {
     result.terminal_app = "cmux";
-    if (env.CMUX_SURFACE_ID) result.terminal_session_id = env.CMUX_SURFACE_ID;
+    if (env.CMUX_SURFACE_ID) {
+      result.terminal_session_id = env.CMUX_WORKSPACE_ID
+        ? `cmux/${env.CMUX_WORKSPACE_ID}/${env.CMUX_SURFACE_ID}`
+        : env.CMUX_SURFACE_ID;
+    }
   } else if (env.ZELLIJ != null) {
     result.terminal_app = "Zellij";
     const paneID = env.ZELLIJ_PANE_ID || "";

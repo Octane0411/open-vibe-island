@@ -107,7 +107,8 @@ def enrich_payload(payload, env):
     if payload.get("terminal_app") == "cmux" and not payload.get("terminal_session_id"):
         sid = env.get("CMUX_SURFACE_ID")
         if sid:
-            payload["terminal_session_id"] = sid
+            workspace = env.get("CMUX_WORKSPACE_ID")
+            payload["terminal_session_id"] = f"cmux/{workspace}/{sid}" if workspace else sid
 
     if not payload.get("terminal_tty"):
         tty = current_tty()

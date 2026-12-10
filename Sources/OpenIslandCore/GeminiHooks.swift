@@ -229,6 +229,9 @@ public extension GeminiHookPayload {
         if payload.terminalApp == "Rex", payload.terminalSessionID == nil {
             payload.terminalSessionID = environment["REX_BLOCK"]
         }
+        if payload.terminalApp == "cmux", payload.terminalSessionID == nil {
+            payload.terminalSessionID = CmuxTarget.sessionID(environment: environment)
+        }
 
         if payload.terminalTTY == nil {
             payload.terminalTTY = currentTTYProvider()

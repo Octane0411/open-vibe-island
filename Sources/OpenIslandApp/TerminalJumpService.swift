@@ -424,7 +424,7 @@ struct TerminalJumpService {
                 }
             case "com.cmuxterm.app":
                 if jumpToCmuxTerminal(target) {
-                    return "Focused the matching cmux terminal."
+                    return "Requested focus for the matching cmux terminal."
                 }
             case "com.superlogical.rex":
                 if jumpToRexBlock(target) {
@@ -758,12 +758,23 @@ struct TerminalJumpService {
         }
         guard connectResult == 0 else { return false }
 
-        // Send JSON-RPC surface.focus request.
-        let request = #"{"jsonrpc":"2.0","method":"surface.focus","params":{"surface_id":"\#(surfaceID)"},"id":1}"# + "\n"
-        let sent = request.withCString { ptr in
-            Darwin.send(fd, ptr, strlen(ptr), 0)
+        guard let request = try? CmuxTarget.focusRequest(sessionID: surfaceID) else { return false }
+        var noSignal: Int32 = 1
+        guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+            return false
         }
-        guard sent > 0 else { return false }
+        let sent = request.withUnsafeBytes { bytes -> Bool in
+            guard let start = bytes.baseAddress else { return false }
+            var offset = 0
+            while offset < bytes.count {
+                let count = Darwin.send(fd, start.advanced(by: offset), bytes.count - offset, 0)
+                if count < 0 && errno == EINTR { continue }
+                guard count > 0 else { return false }
+                offset += count
+            }
+            return true
+        }
+        guard sent else { return false }
 
         // Best-effort: activate the cmux app window.
         try? openAction(["-b", "com.cmuxterm.app"])
