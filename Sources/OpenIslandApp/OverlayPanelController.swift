@@ -250,7 +250,7 @@ final class OverlayPanelController {
 
         let inClosedSurfaceArea = isPointInClosedSurfaceArea(screenLocation)
 
-        if model.notchStatus == .closed && inClosedSurfaceArea {
+        if model.notchStatus == .closed && inClosedSurfaceArea && model.openOnHover {
             scheduleHoverOpen()
         } else if model.notchStatus == .closed && !inClosedSurfaceArea {
             cancelHoverOpen()
@@ -318,7 +318,7 @@ final class OverlayPanelController {
 
         let item = DispatchWorkItem { [weak self] in
             guard let self, let model = self.model else { return }
-            self.performHoverOpen(model)
+            Self.performHoverOpen(model)
             self.hoverTimer = nil
         }
 
@@ -326,8 +326,8 @@ final class OverlayPanelController {
         DispatchQueue.main.asyncAfter(deadline: .now() + AppModel.hoverOpenDelay, execute: item)
     }
 
-    private func performHoverOpen(_ model: AppModel) {
-        guard model.notchStatus == .closed else { return }
+    static func performHoverOpen(_ model: AppModel) {
+        guard model.openOnHover, model.notchStatus == .closed else { return }
 
         if model.hapticFeedbackEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(
