@@ -399,7 +399,7 @@ public extension GrokHookPayload {
         }
 
         if isCmuxTerminalApp(payload.terminalApp), payload.terminalSessionID == nil {
-            payload.terminalSessionID = environment["CMUX_SURFACE_ID"]
+            payload.terminalSessionID = CmuxTarget.sessionID(environment: environment)
         }
 
         if isZellijTerminalApp(payload.terminalApp), payload.terminalSessionID == nil {

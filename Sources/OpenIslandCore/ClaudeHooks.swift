@@ -995,10 +995,10 @@ public extension ClaudeHookPayload {
             payload.warpPaneUUID = warpPaneResolver(payload.cwd)
         }
 
-        // For cmux, use CMUX_SURFACE_ID as the terminal session identifier.
+        // Preserve the cmux workspace alongside the surface for jump-back.
         if payload.terminalApp == "cmux" {
             if payload.terminalSessionID == nil {
-                payload.terminalSessionID = environment["CMUX_SURFACE_ID"]
+                payload.terminalSessionID = CmuxTarget.sessionID(environment: environment)
             }
         }
 

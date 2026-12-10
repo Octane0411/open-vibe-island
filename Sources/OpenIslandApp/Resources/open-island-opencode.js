@@ -123,7 +123,11 @@ function terminalFields(env, tty, sharedService = false) {
     if (app === "iTerm" && env.ITERM_SESSION_ID) {
       result.terminal_session_id = env.ITERM_SESSION_ID;
     } else if (app === "cmux") {
-      if (env.CMUX_SURFACE_ID) result.terminal_session_id = env.CMUX_SURFACE_ID;
+      if (env.CMUX_SURFACE_ID) {
+        result.terminal_session_id = env.CMUX_WORKSPACE_ID
+          ? `cmux/${env.CMUX_WORKSPACE_ID}/${env.CMUX_SURFACE_ID}`
+          : env.CMUX_SURFACE_ID;
+      }
     } else if (app === "Zellij") {
       const paneID = env.ZELLIJ_PANE_ID || "";
       const sessionName = env.ZELLIJ_SESSION_NAME || "";
