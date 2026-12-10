@@ -17,6 +17,7 @@ extension Notification.Name {
 final class AppModel {
     private static let soundMutedDefaultsKey = "overlay.sound.muted"
     private static let showDockIconDefaultsKey = "app.showDockIcon"
+    private static let openOnHoverDefaultsKey = "app.openOnHover"
     private static let hapticFeedbackEnabledDefaultsKey = "app.hapticFeedbackEnabled"
     /// When true, click-outside does not dismiss the notch while any session
     /// is waiting for approval or an answer (#547).
@@ -292,6 +293,13 @@ final class AppModel {
             }
         }
     }
+    var openOnHover: Bool = true {
+        didSet {
+            guard hasFinishedInit, openOnHover != oldValue else { return }
+            UserDefaults.standard.set(openOnHover, forKey: Self.openOnHoverDefaultsKey)
+        }
+    }
+
     var hapticFeedbackEnabled: Bool = false {
         didSet {
             guard hasFinishedInit, hapticFeedbackEnabled != oldValue else { return }
@@ -665,6 +673,7 @@ final class AppModel {
         self.isNotificationSessionAlreadyFrontmost = isNotificationSessionAlreadyFrontmost
         UserDefaults.standard.register(defaults: [
             Self.showDockIconDefaultsKey: true,
+            Self.openOnHoverDefaultsKey: true,
             Self.hapticFeedbackEnabledDefaultsKey: false,
             Self.keepNotchOpenUntilDecisionDefaultsKey: false,
             Self.completionReplyEnabledDefaultsKey: false,
@@ -673,6 +682,7 @@ final class AppModel {
         isSoundMuted = UserDefaults.standard.bool(forKey: Self.soundMutedDefaultsKey)
         selectedSoundName = NotificationSoundService.selectedSoundName
         showDockIcon = UserDefaults.standard.bool(forKey: Self.showDockIconDefaultsKey)
+        openOnHover = UserDefaults.standard.bool(forKey: Self.openOnHoverDefaultsKey)
         hapticFeedbackEnabled = UserDefaults.standard.bool(forKey: Self.hapticFeedbackEnabledDefaultsKey)
         keepNotchOpenUntilDecision = UserDefaults.standard.bool(forKey: Self.keepNotchOpenUntilDecisionDefaultsKey)
         suppressFrontmostNotifications = UserDefaults.standard.bool(forKey: Self.suppressFrontmostNotificationsDefaultsKey)
