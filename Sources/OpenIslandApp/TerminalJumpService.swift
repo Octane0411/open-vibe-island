@@ -227,6 +227,7 @@ struct TerminalJumpService {
         AntigravityRuntime.desktopBundleIdentifier,
         "ai.opencode.desktop",
         "com.anthropic.claudefordesktop",
+        "com.t3tools.t3code",
     ]
 
     /// Bundle identifiers of terminals and IDEs that can host Zellij,
