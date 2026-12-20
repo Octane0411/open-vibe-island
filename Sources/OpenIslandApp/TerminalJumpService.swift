@@ -158,6 +158,11 @@ struct TerminalJumpService {
             aliases: ["conductor"]
         ),
         TerminalAppDescriptor(
+            displayName: "T3 Code",
+            bundleIdentifier: "com.t3tools.t3code",
+            aliases: ["t3 code", "t3code"]
+        ),
+        TerminalAppDescriptor(
             displayName: "IntelliJ IDEA",
             bundleIdentifier: "com.jetbrains.intellij",
             aliases: ["intellij", "idea"]
@@ -222,6 +227,7 @@ struct TerminalJumpService {
         AntigravityRuntime.desktopBundleIdentifier,
         "ai.opencode.desktop",
         "com.anthropic.claudefordesktop",
+        "com.t3tools.t3code",
     ]
 
     /// Bundle identifiers of terminals and IDEs that can host Zellij,
@@ -418,6 +424,10 @@ struct TerminalJumpService {
                 // No per-session deep link; bring the app forward, like Claude.app.
                 try openAction(["-b", "com.conductor.app"])
                 return "Activated Conductor."
+            case "com.t3tools.t3code":
+                // App-level jump, like Conductor and Claude.app.
+                try openAction(["-b", "com.t3tools.t3code"])
+                return "Activated T3 Code."
             case "com.googlecode.iterm2":
                 if try jumpToITermSession(target) {
                     return "Focused the matching iTerm session."

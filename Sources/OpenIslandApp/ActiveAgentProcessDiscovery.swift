@@ -653,6 +653,12 @@ struct ActiveAgentProcessDiscovery {
             || lowered.contains("/com.conductor.app/") {
             return "Conductor"
         }
+        // T3 Code (stable and Nightly) runs its server, and the agents it
+        // spawns, from inside the app bundle rather than a terminal.
+        if lowered.contains("/t3 code.app/contents/")
+            || lowered.contains("/t3 code (nightly).app/contents/") {
+            return "T3 Code"
+        }
         if lowered.contains("/qoder.app/") {
             return "Qoder"
         }

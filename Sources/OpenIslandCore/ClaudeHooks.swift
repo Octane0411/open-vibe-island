@@ -1204,6 +1204,15 @@ public extension ClaudeHookPayload {
             return "Conductor"
         }
 
+        // T3 Code runs Claude Code as a TTY-less subprocess of its server and
+        // stamps CLAUDE_CODE_ENTRYPOINT=t3-code plus T3CODE_THREAD_ID on it.
+        // Checked before TERM_PROGRAM, which leaks from the launching shell.
+        if environment["CLAUDE_CODE_ENTRYPOINT"] == "t3-code"
+            || environment["T3CODE_THREAD_ID"]?.isEmpty == false
+            || environment["__CFBundleIdentifier"]?.lowercased() == "com.t3tools.t3code" {
+            return "T3 Code"
+        }
+
         // TERM_PROGRAM is the only authoritative terminal signal. Each
         // terminal sets it explicitly when it execs the user's shell, so
         // unlike per-app env vars (GHOSTTY_RESOURCES_DIR,

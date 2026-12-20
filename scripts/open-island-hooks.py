@@ -33,6 +33,11 @@ def socket_path():
 # ---------------------------------------------------------------------------
 
 def infer_terminal_app(env):
+    # T3 Code agents have no terminal; a T3 server started from a shell can
+    # still carry that terminal's variables, so check T3 first.
+    if (env.get("T3CODE_THREAD_ID") or env.get("CLAUDE_CODE_ENTRYPOINT") == "t3-code"
+            or (env.get("__CFBundleIdentifier") or "").lower() == "com.t3tools.t3code"):
+        return "T3 Code"
     if env.get("ITERM_SESSION_ID") or env.get("LC_TERMINAL") == "iTerm2":
         return "iTerm"
     if env.get("CMUX_WORKSPACE_ID") or env.get("CMUX_SOCKET_PATH"):
