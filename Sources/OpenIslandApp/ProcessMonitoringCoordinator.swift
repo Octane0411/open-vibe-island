@@ -57,6 +57,7 @@ final class ProcessMonitoringCoordinator {
     private static let claudeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let openCodeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let conductorStalenessTimeout: TimeInterval = 600  // 10 minutes
+    private static let t3CodeStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let hermesStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let piHeartbeatTimeout: TimeInterval = 45
 
@@ -756,6 +757,24 @@ final class ProcessMonitoringCoordinator {
                 if session.isSessionEnded { continue }
                 let isStale = session.phase == .completed
                     && session.updatedAt.addingTimeInterval(Self.conductorStalenessTimeout) < Date.now
+                if !isStale {
+                    aliveIDs.insert(session.id)
+                }
+            }
+        }
+
+        // T3 Code sessions: T3 Code runs Claude Code and Codex as TTY-less
+        // subprocesses of its server, the same shape as Conductor above, so
+        // keep them alive while the app runs and let completed sessions expire
+        // after the staleness window. Remote sessions keep their own handling.
+        if Self.isT3CodeAppRunning() {
+            for session in sessions
+            where (session.tool == .claudeCode || session.tool == .codex)
+                && !session.isDemoSession
+                && session.jumpTarget?.terminalApp == "T3 Code" {
+                if session.isSessionEnded { continue }
+                let isStale = session.phase == .completed
+                    && session.updatedAt.addingTimeInterval(Self.t3CodeStalenessTimeout) < Date.now
                 if !isStale {
                     aliveIDs.insert(session.id)
                 }
@@ -1556,6 +1575,14 @@ final class ProcessMonitoringCoordinator {
         }
     }
 
+    /// Check whether the T3 Code app (stable or Nightly, which share a bundle
+    /// identifier) is currently running.
+    static func isT3CodeAppRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.bundleIdentifier == "com.t3tools.t3code"
+        }
+    }
+
     private func processIdentityKey(_ process: ActiveProcessSnapshot) -> String {
         [
             process.sessionID,
@@ -1668,6 +1695,8 @@ final class ProcessMonitoringCoordinator {
             return "RustRover"
         case "conductor":
             return "Conductor"
+        case "t3 code", "t3code":
+            return "T3 Code"
         default:
             return nil
         }
