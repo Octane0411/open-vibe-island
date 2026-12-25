@@ -32,8 +32,10 @@ SSH's `RemoteForward` tunnels the Unix socket from your Mac to the remote server
 Run the automated setup script:
 
 ```bash
-./scripts/remote-setup.sh user@myserver
+bash <(curl -fsSL https://raw.githubusercontent.com/Octane0411/open-vibe-island/main/scripts/remote-setup.sh) user@myserver
 ```
+
+No clone needed — the script streams `open-island-hooks.py` from the same raw URL onto the server. If you have a checkout, `./scripts/remote-setup.sh user@myserver` also works and ships your local copy instead.
 
 This will:
 1. Copy `open-island-hooks.py` to the remote server (`~/.local/bin/`)

@@ -9,6 +9,9 @@
 # Usage:
 #   ./scripts/remote-setup.sh user@host
 #
+#   Or without cloning the repo:
+#   bash <(curl -fsSL https://raw.githubusercontent.com/Octane0411/open-vibe-island/main/scripts/remote-setup.sh) user@host
+#
 # Prerequisites:
 #   - SSH access to the remote host
 #   - Python 3.6+ on the remote host
@@ -16,8 +19,16 @@
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-HOOK_SCRIPT="$SCRIPT_DIR/open-island-hooks.py"
+RAW_BASE="${OPEN_ISLAND_RAW_BASE:-https://raw.githubusercontent.com/Octane0411/open-vibe-island/main}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
+LOCAL_HOOK_SCRIPT="${SCRIPT_DIR:-}/open-island-hooks.py"
+# When run from a checkout, ship the local hook client; when piped from curl,
+# there is no local copy, so stream it from the raw URL instead.
+if [ -f "$LOCAL_HOOK_SCRIPT" ]; then
+    HOOK_SOURCE="cat \"$LOCAL_HOOK_SCRIPT\""
+else
+    HOOK_SOURCE="curl -fsSL \"$RAW_BASE/scripts/open-island-hooks.py\""
+fi
 REMOTE_BIN_DIR=".local/bin"
 REMOTE_HOOK_PATH="\$HOME/$REMOTE_BIN_DIR/open-island-hooks.py"
 
@@ -32,8 +43,7 @@ SOCKET_NAME="open-island-${LOCAL_UID}.sock"
 
 echo "==> Deploying open-island-hooks.py to $REMOTE ..."
 ssh "$REMOTE" "mkdir -p ~/$REMOTE_BIN_DIR"
-scp "$HOOK_SCRIPT" "$REMOTE:~/$REMOTE_BIN_DIR/open-island-hooks.py"
-ssh "$REMOTE" "chmod +x ~/$REMOTE_BIN_DIR/open-island-hooks.py"
+eval "$HOOK_SOURCE" | ssh "$REMOTE" "cat > ~/$REMOTE_BIN_DIR/open-island-hooks.py && chmod +x ~/$REMOTE_BIN_DIR/open-island-hooks.py"
 
 echo ""
 echo "==> Configuring Claude Code hooks on $REMOTE ..."
