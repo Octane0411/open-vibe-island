@@ -24,13 +24,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || true)"
 LOCAL_HOOK_SCRIPT="${SCRIPT_DIR:-}/open-island-hooks.py"
 # When run from a checkout, ship the local hook client; when piped from curl,
 # there is no local copy, so stream it from the raw URL instead.
-if [ -f "$LOCAL_HOOK_SCRIPT" ]; then
-    HOOK_SOURCE="cat \"$LOCAL_HOOK_SCRIPT\""
-else
-    HOOK_SOURCE="curl -fsSL \"$RAW_BASE/scripts/open-island-hooks.py\""
-fi
+read_hook_source() {
+    if [ -f "$LOCAL_HOOK_SCRIPT" ]; then
+        cat "$LOCAL_HOOK_SCRIPT"
+    else
+        curl -fsSL "$RAW_BASE/scripts/open-island-hooks.py"
+    fi
+}
 REMOTE_BIN_DIR=".local/bin"
-REMOTE_HOOK_PATH="\$HOME/$REMOTE_BIN_DIR/open-island-hooks.py"
+REMOTE_HOOK="open-island-hooks.py"
+REMOTE_HOOK_PATH="\$HOME/$REMOTE_BIN_DIR/$REMOTE_HOOK"
 
 if [ $# -lt 1 ]; then
     echo "Usage: $0 user@host"
@@ -42,8 +45,11 @@ LOCAL_UID=$(id -u)
 SOCKET_NAME="open-island-${LOCAL_UID}.sock"
 
 echo "==> Deploying open-island-hooks.py to $REMOTE ..."
+# Stage the upload in a temp file so a failed download or transfer never
+# truncates an already-installed hook; swap it in only once it is complete.
 ssh "$REMOTE" "mkdir -p ~/$REMOTE_BIN_DIR"
-eval "$HOOK_SOURCE" | ssh "$REMOTE" "cat > ~/$REMOTE_BIN_DIR/open-island-hooks.py && chmod +x ~/$REMOTE_BIN_DIR/open-island-hooks.py"
+read_hook_source | ssh "$REMOTE" "cat > ~/$REMOTE_BIN_DIR/.$REMOTE_HOOK.tmp"
+ssh "$REMOTE" "chmod +x ~/$REMOTE_BIN_DIR/.$REMOTE_HOOK.tmp && mv -f ~/$REMOTE_BIN_DIR/.$REMOTE_HOOK.tmp ~/$REMOTE_BIN_DIR/$REMOTE_HOOK"
 
 echo ""
 echo "==> Configuring Claude Code hooks on $REMOTE ..."
