@@ -465,13 +465,18 @@ func disableSocketSigPipe(_ fileDescriptor: Int32) throws {
 /// Writes all of `data`, retrying while the socket buffer is full.
 ///
 /// Without a deadline it waits for the peer as long as it takes. With one, it
-/// throws `requestTimedOut` once the deadline has passed and the buffer is
-/// still full. On a blocking socket with `SO_SNDTIMEO`, `write` returns
-/// `EAGAIN` when that timeout runs out, so this is where it ends the write.
+/// throws `requestTimedOut` once the deadline has passed with data still
+/// unwritten. On a blocking socket with `SO_SNDTIMEO`, a `write` that times
+/// out returns what it wrote so far, or `EAGAIN` if nothing, so the deadline
+/// is checked before every write rather than only on `EAGAIN`.
 func writeAll(_ data: Data, to fileDescriptor: Int32, deadline: Date? = nil) throws {
     var remaining = data[...]
 
     while !remaining.isEmpty {
+        if let deadline, Date() >= deadline {
+            throw BridgeTransportError.requestTimedOut
+        }
+
         let bytesWritten = remaining.withUnsafeBytes { rawBuffer -> Int in
             let baseAddress = rawBuffer.baseAddress?.assumingMemoryBound(to: UInt8.self)
             return write(fileDescriptor, baseAddress, rawBuffer.count)
@@ -483,9 +488,6 @@ func writeAll(_ data: Data, to fileDescriptor: Int32, deadline: Date? = nil) thr
         }
 
         if bytesWritten == -1 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-            if let deadline, Date() >= deadline {
-                throw BridgeTransportError.requestTimedOut
-            }
             usleep(1_000)
             continue
         }

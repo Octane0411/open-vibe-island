@@ -28,10 +28,16 @@ struct BridgeSlowClientTests {
         try server.start()
         defer { server.stop() }
 
-        // Connects like a hook helper, then never reads. Closed before the
-        // server stops, which releases a server stuck writing to it.
+        // Acts like a hook helper stopped partway through a large command:
+        // it sends more than a socket buffer of an unfinished line, then
+        // never reads. Closed before the server stops, which releases a
+        // server stuck writing to it.
         let stalledClient = try connectRawClient(to: socketURL)
         defer { close(stalledClient) }
+        let unfinishedCommand = Data(
+            #"{"type":"command","command":{"type":"processClaudeHook","payload":{"prompt":""#.utf8
+        ) + Data(repeating: UInt8(ascii: "x"), count: 16_384)
+        try writeAll(unfinishedCommand, to: stalledClient)
 
         // Each prompt is far larger than the socket buffers and differs from
         // the last, so every hook broadcasts a large metadata update.
@@ -146,11 +152,12 @@ struct BridgeSlowClientTests {
         let outcome = SendOutcome()
         let finished = DispatchSemaphore(value: 0)
         DispatchQueue.global().async {
+            let start = Date()
             do {
                 _ = try BridgeCommandClient(socketURL: socketURL).send(command, timeout: 1)
-                outcome.record(nil)
+                outcome.record(nil, elapsed: Date().timeIntervalSince(start))
             } catch {
-                outcome.record(error)
+                outcome.record(error, elapsed: Date().timeIntervalSince(start))
             }
             finished.signal()
         }
@@ -166,6 +173,7 @@ struct BridgeSlowClientTests {
         }
 
         #expect(gaveUp, "send kept writing long past its 1 second timeout")
+        #expect(outcome.elapsed < 1.5, "send took \(outcome.elapsed) s against a 1 s timeout")
         guard case .requestTimedOut? = outcome.error as? BridgeTransportError else {
             Issue.record("Expected requestTimedOut, got \(String(describing: outcome.error))")
             return
@@ -188,13 +196,21 @@ private actor ObservedEvents {
 private final class SendOutcome: @unchecked Sendable {
     private let lock = NSLock()
     private var storedError: Error?
+    private var storedElapsed: TimeInterval = .infinity
 
-    func record(_ error: Error?) {
-        lock.withLock { storedError = error }
+    func record(_ error: Error?, elapsed: TimeInterval) {
+        lock.withLock {
+            storedError = error
+            storedElapsed = elapsed
+        }
     }
 
     var error: Error? {
         lock.withLock { storedError }
+    }
+
+    var elapsed: TimeInterval {
+        lock.withLock { storedElapsed }
     }
 }
 
