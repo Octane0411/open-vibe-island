@@ -41,6 +41,7 @@ public enum BridgeTransportError: Error, LocalizedError {
     case notConnected
     case malformedEnvelope
     case responseTimedOut
+    case requestTimedOut
     case listenerFailed(String)
     case socketPathTooLong
     case systemCallFailed(String, Int32)
@@ -55,6 +56,8 @@ public enum BridgeTransportError: Error, LocalizedError {
             "The bridge transport received malformed data."
         case .responseTimedOut:
             "The local bridge timed out while waiting for a response."
+        case .requestTimedOut:
+            "The local bridge timed out while sending a request."
         case let .listenerFailed(message):
             "The local bridge listener failed: \(message)"
         case .socketPathTooLong:
@@ -459,7 +462,13 @@ func disableSocketSigPipe(_ fileDescriptor: Int32) throws {
     }
 }
 
-func writeAll(_ data: Data, to fileDescriptor: Int32) throws {
+/// Writes all of `data`, retrying while the socket buffer is full.
+///
+/// Without a deadline it waits for the peer as long as it takes. With one, it
+/// throws `requestTimedOut` once the deadline has passed and the buffer is
+/// still full. On a blocking socket with `SO_SNDTIMEO`, `write` returns
+/// `EAGAIN` when that timeout runs out, so this is where it ends the write.
+func writeAll(_ data: Data, to fileDescriptor: Int32, deadline: Date? = nil) throws {
     var remaining = data[...]
 
     while !remaining.isEmpty {
@@ -474,6 +483,9 @@ func writeAll(_ data: Data, to fileDescriptor: Int32) throws {
         }
 
         if bytesWritten == -1 && (errno == EAGAIN || errno == EWOULDBLOCK) {
+            if let deadline, Date() >= deadline {
+                throw BridgeTransportError.requestTimedOut
+            }
             usleep(1_000)
             continue
         }

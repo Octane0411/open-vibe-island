@@ -308,6 +308,14 @@ public final class BridgeServer: @unchecked Sendable {
                             handle(command, from: clientID)
                         }
                     }
+
+                    // `handle` can change this client (`registerClient` sets
+                    // its role) or remove it. Reload it, so the write-back
+                    // below neither drops the role nor revives a removed client.
+                    guard let current = clients[clientID] else {
+                        return
+                    }
+                    client = current
                 } catch {
                     removeClient(clientID)
                     return
@@ -3946,8 +3954,15 @@ public final class BridgeServer: @unchecked Sendable {
         }
     }
 
+    /// Sends events only to clients registered as observers. Hook helpers
+    /// never register: they wait for their own response, and may still be
+    /// writing a large command and not reading yet. Writing events to such a
+    /// helper fills its socket and blocks this queue, which stalls every
+    /// other hook (#777).
     private func broadcast(_ envelopes: [BridgeEnvelope]) {
-        let clientIDs = Array(clients.keys)
+        let clientIDs = clients.values
+            .filter { $0.role == .observer }
+            .map(\.id)
 
         for clientID in clientIDs {
             for envelope in envelopes {

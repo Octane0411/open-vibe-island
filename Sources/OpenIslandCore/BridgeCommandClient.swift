@@ -21,6 +21,8 @@ public final class BridgeCommandClient: @unchecked Sendable {
             close(fileDescriptor)
         }
 
+        let deadline = Date().addingTimeInterval(timeout)
+
         do {
             try disableSocketSigPipe(fileDescriptor)
             try withUnixSocketAddress(path: socketURL.path) { address, length in
@@ -55,7 +57,9 @@ public final class BridgeCommandClient: @unchecked Sendable {
             }
 
             let data = try BridgeCodec.encodeLine(.command(command))
-            try writeAll(data, to: fileDescriptor)
+            // The server may stop reading. Give up at the timeout instead of
+            // retrying forever, so a stuck helper closes and frees the bridge.
+            try writeAll(data, to: fileDescriptor, deadline: deadline)
         } catch {
             throw error
         }
