@@ -1208,7 +1208,7 @@ struct RemoteConnectionSection: View {
     }
 
     private var setupCommand: String {
-        "./scripts/remote-setup.sh user@host"
+        "bash <(curl -fsSL https://raw.githubusercontent.com/Octane0411/open-vibe-island/main/scripts/remote-setup.sh) user@host"
     }
 
     private var sshCommand: String {
@@ -1253,8 +1253,9 @@ struct RemoteConnectionSection: View {
                 remoteSetupStep(
                     number: "1",
                     title: "Deploy hooks to remote server",
-                    description: "Run from the Open Island repo directory:",
-                    command: setupCommand
+                    description: "Run on your Mac (no clone needed):",
+                    command: setupCommand,
+                    multiline: true
                 )
 
                 // Step 2
