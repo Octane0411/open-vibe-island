@@ -3,6 +3,56 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: [AgentTool.pi, .ohMyPi], [-1.0, 0.0, 1.0])
+    func onlyNewerReplayedStartReopensEndedSession(tool: AgentTool, offset: Double) throws {
+        let endedAt = Date(timeIntervalSince1970: 20_000)
+        var ended = AgentSession(
+            id: "resumed-session", title: "Ended", tool: tool, origin: .live,
+            attachmentState: .detached, phase: .completed, summary: "Ended", updatedAt: endedAt
+        )
+        ended.isHookManaged = true
+        ended.isSessionEnded = true
+        ended.processNotSeenCount = 7
+        ended.lastHeartbeatAt = endedAt.addingTimeInterval(-1)
+        // Display-only updates must not prevent a new lifecycle start.
+        ended.updatedAt = endedAt.addingTimeInterval(10)
+        let startAt = endedAt.addingTimeInterval(offset)
+        let start = AgentEvent.replayed(.sessionStarted(SessionStarted(
+            sessionID: ended.id, title: "Resumed", tool: tool, origin: .live,
+            initialPhase: .completed, summary: "Ready", timestamp: startAt
+        )))
+        var receiver = SessionState(sessions: [ended])
+        receiver.apply(start)
+        let resumed = try #require(receiver.session(id: ended.id))
+        let shouldReopen = offset > 0
+        #expect(resumed.isSessionEnded == !shouldReopen)
+        #expect(!resumed.isProcessAlive)
+        #expect(resumed.attachmentState == .detached)
+        #expect(resumed.processNotSeenCount == 7)
+        #expect(resumed.lastHeartbeatAt == (shouldReopen ? startAt : ended.lastHeartbeatAt))
+
+        // The replayed start's original time is the expiry anchor. The old
+        // heartbeat must not immediately end a newly resumed session.
+        #expect(receiver.expireStalePiHeartbeats(before: startAt).isEmpty)
+        let heartbeatAt = endedAt.addingTimeInterval(2)
+        receiver.apply(.sessionHeartbeat(SessionHeartbeat(sessionID: ended.id, timestamp: heartbeatAt)))
+        let live = try #require(receiver.session(id: ended.id))
+        #expect(live.isSessionEnded == !shouldReopen)
+        #expect(live.isProcessAlive == shouldReopen)
+        #expect(live.processNotSeenCount == (shouldReopen ? 0 : 7))
+        #expect(live.isVisibleInIsland == shouldReopen)
+        if shouldReopen {
+            #expect(live.lastHeartbeatAt == heartbeatAt)
+            // After this lifecycle expires, its duplicate start is still old
+            // even though the latest activity was only a heartbeat.
+            #expect(receiver.expireStalePiHeartbeats(before: heartbeatAt.addingTimeInterval(1)) == [ended.id])
+            let expired = try #require(receiver.session(id: ended.id))
+            receiver.apply(start)
+            #expect(receiver.session(id: ended.id)?.isSessionEnded == true)
+            #expect(receiver.session(id: ended.id)?.lastHeartbeatAt == expired.lastHeartbeatAt)
+        }
+    }
+
     @Test(arguments: [AgentTool.codex, .pi, .ohMyPi], ["ended", "hook", "process"])
     func replayedStartPreservesMonitoringDecisions(tool: AgentTool, monitoring: String) throws {
         let timestamp = Date(timeIntervalSince1970: 10_000)
