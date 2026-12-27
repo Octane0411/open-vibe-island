@@ -26,6 +26,10 @@ repeated registration on the same connection does not replay it. Pending hook
 records retain their session context even if an app snapshot has not seen the
 request yet, and resolving or disconnecting a hook removes it from catch-up.
 
+Command helpers use the remaining command timeout for each response read,
+including time already spent writing. Receiving a greeting or an event does not
+renew that timeout.
+
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 
 ## Skip Hooks For Delegated Control

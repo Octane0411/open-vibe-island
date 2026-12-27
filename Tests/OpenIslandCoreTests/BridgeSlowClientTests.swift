@@ -20,6 +20,10 @@ import Testing
 ///    the role set by `registerClient` survives the server's read loop.
 /// 3. `BridgeCommandClient.send` gives up on a write the server never drains
 ///    and throws, instead of retrying past its timeout forever.
+/// 4. A late observer recovers pending interactions and their session context,
+///    without replaying resolved requests or duplicating existing cards.
+/// 5. Response reads use the remaining command deadline, including time spent
+///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
     @Test
     func unregisteredClientThatStopsReadingDoesNotBlockOtherHooks() throws {
@@ -245,6 +249,89 @@ struct BridgeSlowClientTests {
         ])
     }
 
+    @Test(arguments: [false, true])
+    func commandClientBoundsResponsePhase(afterSlowWrite: Bool) throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let listener = try listenRaw(at: socketURL)
+        defer {
+            close(listener)
+            unlink(socketURL.path)
+        }
+
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { finished.signal() }
+            var accepted: Int32 = -1
+            let deadline = Date().addingTimeInterval(5)
+            while accepted == -1, Date() < deadline {
+                accepted = accept(listener, nil, nil)
+                if accepted == -1 { usleep(1_000) }
+            }
+            guard accepted != -1 else {
+                Issue.record("The fake server did not accept the command client")
+                return
+            }
+            defer { close(accepted) }
+
+            do {
+                try disableSocketSigPipe(accepted)
+                let flags = fcntl(accepted, F_GETFL)
+                guard flags != -1, fcntl(accepted, F_SETFL, flags & ~O_NONBLOCK) != -1 else {
+                    throw BridgeTransportError.systemCallFailed("fcntl", errno)
+                }
+                if afterSlowWrite {
+                    // Consume most of the deadline before draining the large
+                    // command, then leave the response read with little time.
+                    usleep(750_000)
+                }
+                _ = try readThroughEnvelope(from: accepted) {
+                    if case .command = $0 { return true }
+                    return false
+                }
+                if afterSlowWrite {
+                    usleep(1_500_000)
+                } else {
+                    // Non-response envelopes must not renew the read budget.
+                    let greeting = try BridgeCodec.encodeLine(.hello(BridgeHello()))
+                    for _ in 0..<25 {
+                        do {
+                            try writeAll(greeting, to: accepted)
+                        } catch {
+                            return // The timed-out client has closed its socket.
+                        }
+                        usleep(100_000)
+                    }
+                }
+            } catch {
+                Issue.record("Fake server failed: \(error)")
+            }
+        }
+        defer {
+            #expect(finished.wait(timeout: .now() + 6) == .success)
+        }
+
+        let command: BridgeCommand = afterSlowWrite
+            ? .processClaudeHook(ClaudeHookPayload(
+                cwd: "/tmp/worktree",
+                hookEventName: .userPromptSubmit,
+                sessionID: "slow-write-response",
+                prompt: String(repeating: "x", count: 1_000_000)
+            ))
+            : .registerClient(role: .observer)
+        let start = Date()
+        do {
+            _ = try BridgeCommandClient(socketURL: socketURL).send(command, timeout: 1)
+            Issue.record("Expected the response phase to time out")
+        } catch {
+            guard case .responseTimedOut = error as? BridgeTransportError else {
+                Issue.record("Expected responseTimedOut, got \(error)")
+                return
+            }
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(elapsed < 1.4, "send took \(elapsed) s against a 1 s timeout")
+    }
+
     @Test
     func commandClientGivesUpOnAWriteTheServerNeverReads() throws {
         let socketURL = BridgeSocketLocation.uniqueTestURL()
@@ -300,6 +387,16 @@ struct BridgeSlowClientTests {
 /// Reads through the command acknowledgement with a bounded blocking read.
 /// Registration acknowledges after catch-up, so it also acts as a barrier.
 private func readThroughResponse(from fileDescriptor: Int32) throws -> [BridgeEnvelope] {
+    try readThroughEnvelope(from: fileDescriptor) {
+        if case .response = $0 { return true }
+        return false
+    }
+}
+
+private func readThroughEnvelope(
+    from fileDescriptor: Int32,
+    matching isComplete: (BridgeEnvelope) -> Bool
+) throws -> [BridgeEnvelope] {
     var timeout = timeval(tv_sec: 5, tv_usec: 0)
     guard setsockopt(fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
                      socklen_t(MemoryLayout<timeval>.size)) != -1 else {
@@ -317,7 +414,7 @@ private func readThroughResponse(from fileDescriptor: Int32) throws -> [BridgeEn
         buffer.append(bytes, count: count)
         let messages = try BridgeCodec.decodeLines(from: &buffer, scanCursor: &scanCursor)
         envelopes += messages
-        if messages.contains(where: { if case .response = $0 { return true }; return false }) {
+        if messages.contains(where: isComplete) {
             return envelopes
         }
     }
