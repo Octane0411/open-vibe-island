@@ -743,6 +743,7 @@ public struct CodexRolloutWatchTarget: Equatable, Sendable {
 
 public struct CodexRolloutSnapshot: Equatable, Sendable {
     public var turnID: String?
+    public var turnStartedAt: Date?
     public var summary: String?
     public var phase: SessionPhase
     public var updatedAt: Date?
@@ -765,7 +766,8 @@ public struct CodexRolloutSnapshot: Equatable, Sendable {
         currentCommandPreview: String? = nil,
         isCompleted: Bool = false,
         isInterrupted: Bool = false,
-        turnID: String? = nil
+        turnID: String? = nil,
+        turnStartedAt: Date? = nil
     ) {
         self.summary = summary
         self.phase = phase
@@ -778,6 +780,7 @@ public struct CodexRolloutSnapshot: Equatable, Sendable {
         self.isCompleted = isCompleted
         self.isInterrupted = isInterrupted
         self.turnID = turnID
+        self.turnStartedAt = turnStartedAt
     }
 
     public var metadata: CodexSessionMetadata {
@@ -861,9 +864,20 @@ public enum CodexRolloutReducer {
         let oldCompleted = oldSnapshot?.isCompleted ?? false
         let oldInterrupted = oldSnapshot?.isInterrupted ?? false
         let newSummary = newSnapshot.summary ?? oldSummary ?? "Codex updated the current turn."
+        let identifiedNewTurn = newSnapshot.turnID != nil && oldSnapshot?.turnID != newSnapshot.turnID
+            && newSnapshot.turnStartedAt != nil
 
         if newSnapshot.isCompleted {
             if !oldCompleted || oldSummary != newSummary || oldInterrupted != newSnapshot.isInterrupted || oldSnapshot?.turnID != newSnapshot.turnID {
+                // A poll can fold the entire next turn into its final snapshot.
+                // Establish its identity before the completion reaches consumers.
+                if identifiedNewTurn {
+                    events.append(.activityUpdated(SessionActivityUpdated(
+                        sessionID: sessionID, summary: "Codex started a new turn.", phase: .running,
+                        timestamp: timestamp, codexTurnID: newSnapshot.turnID, startsNewTurn: true,
+                        codexTurnStartedAt: newSnapshot.turnStartedAt
+                    )))
+                }
                 events.append(
                     .sessionCompleted(
                         SessionCompleted(
@@ -885,7 +899,8 @@ public enum CodexRolloutReducer {
                         phase: newSnapshot.phase,
                         timestamp: timestamp,
                         codexTurnID: newSnapshot.turnID,
-                        startsNewTurn: oldCompleted || (newSnapshot.turnID != nil && oldSnapshot?.turnID != newSnapshot.turnID)
+                        startsNewTurn: identifiedNewTurn || (newSnapshot.turnID == nil && oldCompleted),
+                        codexTurnStartedAt: newSnapshot.turnStartedAt
                     )
                 )
             )
@@ -902,6 +917,7 @@ public enum CodexRolloutReducer {
         switch payload["type"] as? String {
         case "task_started", "turn_started":
             snapshot.turnID = payload["turn_id"] as? String
+            snapshot.turnStartedAt = timestamp
             snapshot.phase = .running
             snapshot.isCompleted = false
             snapshot.isInterrupted = false
@@ -921,6 +937,7 @@ public enum CodexRolloutReducer {
             applyAssistantMessage(message, timestamp: timestamp, to: &snapshot)
             return
         case "task_complete", "turn_complete":
+            if let turnID = payload["turn_id"] as? String, turnID != snapshot.turnID { snapshot.turnStartedAt = nil }
             snapshot.turnID = payload["turn_id"] as? String ?? snapshot.turnID
             snapshot.currentTool = nil
             snapshot.currentCommandPreview = nil
@@ -935,6 +952,7 @@ public enum CodexRolloutReducer {
                 snapshot.summary = snapshot.summary ?? "Codex completed the turn."
             }
         case "turn_aborted":
+            if let turnID = payload["turn_id"] as? String, turnID != snapshot.turnID { snapshot.turnStartedAt = nil }
             snapshot.turnID = payload["turn_id"] as? String ?? snapshot.turnID
             snapshot.currentTool = nil
             snapshot.currentCommandPreview = nil
@@ -1241,7 +1259,10 @@ public enum CodexRolloutReducer {
         timestamp: Date?,
         to snapshot: inout CodexRolloutSnapshot
     ) {
-        if snapshot.isCompleted { snapshot.turnID = nil }
+        if snapshot.isCompleted {
+            snapshot.turnID = nil
+            snapshot.turnStartedAt = nil
+        }
         snapshot.initialUserPrompt = snapshot.initialUserPrompt ?? message
         snapshot.lastUserPrompt = message
         snapshot.currentTool = nil
@@ -1946,5 +1967,7 @@ private func codexRolloutParseTimestamp(_ string: String?) -> Date? {
 
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    if let timestamp = formatter.date(from: string) { return timestamp }
+    formatter.formatOptions = [.withInternetDateTime]
     return formatter.date(from: string)
 }

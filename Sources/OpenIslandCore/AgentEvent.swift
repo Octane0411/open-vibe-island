@@ -120,6 +120,8 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
     public var isStatusObservation: Bool?
     public var codexTurnID: String?
     public var startsNewTurn: Bool?
+    /// Original start time when a rollout poll folds a whole turn into one snapshot.
+    public var codexTurnStartedAt: Date?
 
     public init(
         sessionID: String,
@@ -131,7 +133,8 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
         resolvedRequestIssuedAt: Date? = nil,
         isStatusObservation: Bool? = nil,
         codexTurnID: String? = nil,
-        startsNewTurn: Bool? = nil
+        startsNewTurn: Bool? = nil,
+        codexTurnStartedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -143,6 +146,7 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
         self.isStatusObservation = isStatusObservation
         self.codexTurnID = codexTurnID
         self.startsNewTurn = startsNewTurn
+        self.codexTurnStartedAt = codexTurnStartedAt
     }
 }
 

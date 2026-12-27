@@ -3,6 +3,70 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: [false, true], [false, true])
+    func completedTurnCanFollowAnotherTurnInOnePoll(splitPoll: Bool, interrupted: Bool) throws {
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        var session = AgentSession(id: "folded", title: "Codex", tool: .codex,
+                                   phase: .completed, summary: "Done", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: "A")
+        var state = SessionState(sessions: [session])
+        var snapshot = CodexRolloutSnapshot(summary: "Done", phase: .completed, updatedAt: start,
+                                           isCompleted: true, turnID: "A")
+        var previous = snapshot
+        var events: [AgentEvent] = []
+        CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg",
+                                                   payload: ["type": "task_started", "turn_id": "B"]), to: &snapshot)
+        if splitPoll {
+            events += CodexRolloutReducer.events(from: previous, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/folded")
+            previous = snapshot
+        }
+        CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg",
+                                                   payload: ["type": interrupted ? "turn_aborted" : "task_complete", "turn_id": "B", "last_agent_message": "Done"]), to: &snapshot)
+        events += CodexRolloutReducer.events(from: previous, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/folded")
+        var sawBoundary = false
+        for event in events {
+            if case let .activityUpdated(payload) = event {
+                sawBoundary = payload.phase == .running && payload.codexTurnID == "B" && payload.startsNewTurn == true
+                #expect(payload.codexTurnStartedAt == start.addingTimeInterval(1))
+            }
+            if case .sessionCompleted = event { #expect(sawBoundary) }
+            #expect(state.accepts(event))
+            state.apply(event)
+        }
+        let completed = try #require(state.session(id: session.id))
+        #expect(completed.phase == .completed)
+        #expect(completed.completionEvidence?.codexTurnID == "B")
+        #expect(completed.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(1).timeIntervalSince1970)
+        #expect(completed.lastCompletionAt == snapshot.updatedAt)
+        #expect(CodexRolloutReducer.events(from: snapshot, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/folded").isEmpty)
+        let stale = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Old A",
+                                                                 timestamp: start.addingTimeInterval(10), codexTurnID: "A"))
+        #expect(!state.accepts(stale))
+        state.apply(stale)
+        #expect(state.session(id: session.id) == completed)
+    }
+
+    @Test(arguments: ["task_complete", "turn_aborted"])
+    func completionCannotBorrowAnotherTurnsStart(type: String) {
+        var snapshot = CodexRolloutReducer.snapshot(for: [rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg",
+                                                                      payload: ["type": "task_started", "turn_id": "A"])])
+        let previous = snapshot
+        CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg",
+                                                   payload: ["type": type, "turn_id": "B"]), to: &snapshot)
+        #expect(snapshot.turnStartedAt == nil)
+        let events = CodexRolloutReducer.events(from: previous, to: snapshot, sessionID: "unobserved", transcriptPath: "/tmp/unobserved")
+        #expect(!events.contains { if case .activityUpdated = $0 { return true }; return false })
+    }
+
+    @Test
+    func sameTurnRunningSnapshotDoesNotInventANewBoundary() throws {
+        let completed = CodexRolloutSnapshot(summary: "Done", phase: .completed, isCompleted: true, turnID: "A")
+        let running = CodexRolloutSnapshot(summary: "Tool", phase: .running, turnID: "A")
+        let event = try #require(CodexRolloutReducer.events(from: completed, to: running, sessionID: "same-turn", transcriptPath: "/tmp/same-turn").last)
+        guard case let .activityUpdated(payload) = event else { Issue.record("Expected running activity"); return }
+        #expect(payload.startsNewTurn != true)
+    }
+
     @Test
     func rolloutCarriesTurnIdentityAndEmitsIdenticalSuccessiveResults() throws {
         var snapshot = CodexRolloutSnapshot()

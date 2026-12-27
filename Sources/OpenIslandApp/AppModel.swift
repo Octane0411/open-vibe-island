@@ -1677,13 +1677,12 @@ final class AppModel {
             return !state.isNewCompletion(payload)
         }()
 
-        // Guard: don't let rollout events downgrade a session from completed
-        // back to running. The bridge's sessionCompleted is authoritative; the
-        // rollout watcher may have read the JSONL before task_complete was
-        // flushed, producing a stale activityUpdated(phase: .running).
+        // The watcher can read running activity before task_complete is flushed.
+        // Only an explicit new-turn boundary may reopen a completed session.
         if ingress == .rollout,
            case let .activityUpdated(payload) = event,
            payload.phase == .running,
+           payload.startsNewTurn != true,
            state.session(id: payload.sessionID)?.phase == .completed {
             return
         }
