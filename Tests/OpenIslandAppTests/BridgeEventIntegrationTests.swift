@@ -6,6 +6,37 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test
+    func foldedRolloutAfterReconnectNotifiesWithoutReplacingIdlePresentation() throws {
+        let recorder = AppWatchEventRecorder()
+        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
+        let start = Date.now.addingTimeInterval(-20)
+        let id = "reconnected-folded-turn"
+        model.state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+                                                         phase: .running, summary: "A working", updatedAt: start)])
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
+                                                                   timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        for event in CodexAppServerStatusReducer.events(threadID: id, status: CodexThreadStatus(type: .idle, activeFlags: []),
+                                                       session: model.state.session(id: id), at: start.addingTimeInterval(5)) {
+            model.applyTrackedEvent(event)
+        }
+        let before = try #require(model.state.session(id: id))
+        let old = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start.addingTimeInterval(1), isCompleted: true, turnID: "A")
+        let next = CodexRolloutSnapshot(summary: "B done", phase: .completed, updatedAt: start.addingTimeInterval(4),
+                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(2))
+        let events = CodexRolloutReducer.events(from: old, to: next, sessionID: id, transcriptPath: "/tmp/reconnected-folded-turn")
+        for event in events { model.applyTrackedEvent(event, ingress: .rollout) }
+        for event in events { model.applyTrackedEvent(event, ingress: .rollout) }
+        let after = try #require(model.state.session(id: id))
+        #expect(after.completionEvidence?.codexTurnID == "B")
+        #expect(after.phase == before.phase)
+        #expect(after.summary == before.summary)
+        #expect(after.updatedAt == before.updatedAt)
+        #expect(after.lastActivityAt == before.lastActivityAt)
+        #expect(after.lastCompletionAt == before.lastCompletionAt)
+        #expect(recorder.completionCount == 2)
+    }
+
     @Test(arguments: ["A", "B"])
     func rolloutWatcherBehindReceiverCannotReopenItsCompletedTurn(receiverTurn: String) throws {
         let recorder = AppWatchEventRecorder()

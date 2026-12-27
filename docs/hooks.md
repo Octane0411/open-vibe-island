@@ -117,6 +117,12 @@ activity. A permission or question received before its turn boundary cannot
 prevent the accepted boundary from recording the turn ID. Activity evidence
 remains monotonic. Rejected boundaries retain the activity freshness check, so
 an older boundary cannot assign its ID to newer unidentified activity.
+An identified completion also retains its own timestamp separately from later
+status receipt times. After reconnect, a folded rollout boundary may advance the
+turn identity without changing presentation when its original start is strictly
+newer than the previous turn's known activity, start, and completion evidence.
+Older or equal boundaries and historical replays cannot use this exception.
+The completion evidence remains available after registry restoration.
 
 When the previous Watch completion had no ID, a matching observed start still
 requires a completion newer than that delivery. A delayed receipt-timed start

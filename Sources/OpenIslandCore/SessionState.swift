@@ -296,6 +296,8 @@ public struct SessionState: Equatable, Sendable {
             guard var session = sessionsByID[payload.sessionID] else {
                 return
             }
+            let preservesPlaceholderDisplay = event.isReplay && payload.resolvedRequestID != nil
+                && session.actionableRequestIsStatusPlaceholder
 
             let keepsPendingApproval = payload.phase == .running
                 && session.phase == .waitingForApproval
@@ -321,7 +323,7 @@ public struct SessionState: Equatable, Sendable {
             if let metadata = payload.antigravityMetadata {
                 session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
             }
-            session.updatedAt = payload.timestamp
+            session.updatedAt = preservesPlaceholderDisplay ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if !preservesActionableState {
                 if payload.phase == .completed { session.lastCompletionAt = payload.timestamp }
                 else { session.lastActivityAt = payload.timestamp }
@@ -547,8 +549,12 @@ public struct SessionState: Equatable, Sendable {
               isStatus || turnID != nil || session.completionEvidence != nil else { return false }
         var evidence = session.completionEvidence ?? SessionCompletionEvidence(activity: session.lastActivityAt)
         if isCompletion {
-            if evidence.codexTurnID != turnID { evidence.codexTurnStartedAt = nil }
+            if evidence.codexTurnID != turnID {
+                evidence.codexTurnStartedAt = nil
+                evidence.codexTurnCompletedAt = nil
+            }
             evidence.codexTurnID = turnID
+            evidence.codexTurnCompletedAt = max(evidence.codexTurnCompletedAt ?? -.infinity, timestamp.timeIntervalSince1970)
         } else if isStatus {
             guard accepted else { return false }
             if let turnID, turnID != evidence.codexTurnID {
@@ -558,7 +564,14 @@ public struct SessionState: Equatable, Sendable {
             }
         } else {
             let matchesTurn = turnID != nil && turnID == evidence.codexTurnID
-            guard accepted || matchesTurn || evidence.codexTurnID == nil else { return false }
+            // Anonymous receipt-timed status can outrun a whole rollout turn.
+            // Its boundary may advance identity while presentation stays put,
+            // but only after all known evidence for the previous turn.
+            let previousTurnSignal = [evidence.activity, evidence.codexTurnStartedAt, evidence.codexTurnCompletedAt]
+                .compactMap { $0 }.max()
+            let advancesTurn = startsNewTurn && turnID != nil && !matchesTurn
+                && previousTurnSignal.map { timestamp.timeIntervalSince1970 > $0 } == true
+            guard accepted || matchesTurn || evidence.codexTurnID == nil || advancesTurn else { return false }
             if turnID == nil, evidence.codexTurnID != nil, !startsNewTurn,
                timestamp < (session.lastActivityAt ?? .distantPast) { return false }
             let activityTime = timestamp.timeIntervalSince1970
@@ -568,7 +581,10 @@ public struct SessionState: Equatable, Sendable {
             // before its boundary. Keep that activity while recording identity.
             evidence.activity = max(evidence.activity ?? -.infinity, activityTime)
             if startsNewTurn || turnID != nil {
-                if evidence.codexTurnID != turnID { evidence.codexTurnStartedAt = nil }
+                if evidence.codexTurnID != turnID {
+                    evidence.codexTurnStartedAt = nil
+                    evidence.codexTurnCompletedAt = nil
+                }
                 evidence.codexTurnID = turnID
                 if startsNewTurn {
                     evidence.codexTurnStartedAt = turnID == nil ? nil

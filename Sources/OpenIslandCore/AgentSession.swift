@@ -404,11 +404,14 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
     /// A completion may identify a turn without proving that a new turn began.
     /// Keep that distinction when the previous Watch delivery had no turn ID.
     public var codexTurnStartedAt: TimeInterval?
+    /// Completion evidence must survive later anonymous status observations.
+    public var codexTurnCompletedAt: TimeInterval?
 
-    public init(activity: Date?, codexTurnID: String? = nil, codexTurnStartedAt: Date? = nil) {
+    public init(activity: Date?, codexTurnID: String? = nil, codexTurnStartedAt: Date? = nil, codexTurnCompletedAt: Date? = nil) {
         self.activity = activity?.timeIntervalSince1970
         self.codexTurnID = codexTurnID
         self.codexTurnStartedAt = codexTurnStartedAt?.timeIntervalSince1970
+        self.codexTurnCompletedAt = codexTurnCompletedAt?.timeIntervalSince1970
     }
 }
 
