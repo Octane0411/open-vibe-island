@@ -466,10 +466,19 @@ func disableSocketSigPipe(_ fileDescriptor: Int32) throws {
 ///
 /// Without a deadline it waits for the peer as long as it takes. With one, it
 /// throws `requestTimedOut` once the deadline has passed with data still
-/// unwritten. On a blocking socket with `SO_SNDTIMEO`, a `write` that times
-/// out returns what it wrote so far, or `EAGAIN` if nothing, so the deadline
-/// is checked before every write rather than only on `EAGAIN`.
+/// unwritten. Deadline-bearing writes temporarily use nonblocking mode so
+/// progress by a slow reader cannot extend an individual write indefinitely.
 func writeAll(_ data: Data, to fileDescriptor: Int32, deadline: Date? = nil) throws {
+    let originalFlags = deadline == nil ? nil : fcntl(fileDescriptor, F_GETFL)
+    if let originalFlags {
+        guard originalFlags != -1,
+              fcntl(fileDescriptor, F_SETFL, originalFlags | O_NONBLOCK) != -1 else {
+            throw BridgeTransportError.systemCallFailed("fcntl", errno)
+        }
+    }
+    defer {
+        if let originalFlags { _ = fcntl(fileDescriptor, F_SETFL, originalFlags) }
+    }
     var remaining = data[...]
 
     while !remaining.isEmpty {
@@ -487,11 +496,32 @@ func writeAll(_ data: Data, to fileDescriptor: Int32, deadline: Date? = nil) thr
             continue
         }
 
+        if bytesWritten == -1 && errno == EINTR { continue }
         if bytesWritten == -1 && (errno == EAGAIN || errno == EWOULDBLOCK) {
-            usleep(1_000)
+            if let deadline {
+                let budget = deadline.timeIntervalSinceNow
+                guard budget > 0 else { throw BridgeTransportError.requestTimedOut }
+                var descriptor = pollfd(fd: fileDescriptor, events: Int16(POLLOUT), revents: 0)
+                let milliseconds = Int32(min(Double(Int32.max), max(1, ceil(budget * 1_000))))
+                let result = poll(&descriptor, 1, milliseconds)
+                if result == -1 && errno != EINTR {
+                    throw BridgeTransportError.systemCallFailed("poll", errno)
+                }
+                if result > 0 && descriptor.revents & Int16(POLLNVAL) != 0 {
+                    throw BridgeTransportError.systemCallFailed("poll", EBADF)
+                }
+                if result > 0 && descriptor.revents & Int16(POLLERR | POLLHUP) != 0 {
+                    throw BridgeTransportError.systemCallFailed("write", EPIPE)
+                }
+            } else {
+                usleep(1_000)
+            }
             continue
         }
 
         throw BridgeTransportError.systemCallFailed("write", errno)
+    }
+    if let originalFlags, fcntl(fileDescriptor, F_SETFL, originalFlags) == -1 {
+        throw BridgeTransportError.systemCallFailed("fcntl", errno)
     }
 }

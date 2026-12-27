@@ -25,10 +25,20 @@ before its registration acknowledgement. Catch-up goes only to that observer;
 repeated registration on the same connection does not replay it. Pending hook
 records retain their session context even if an app snapshot has not seen the
 request yet, and resolving or disconnecting a hook removes it from catch-up.
+Replay prefers current session context, preserving discovery-repaired jump
+targets, and falls back to the saved pending request when snapshots lack it.
+
+Connections retain events between acceptance and their first command. Observer
+registration delivers this backlog in order before its acknowledgement; command
+helpers discard it without receiving broadcasts. Blocking requests are recovered
+only while still pending. Each connection has an 8 MiB encoded-event backlog
+limit; exceeding it closes the connection instead of silently losing catch-up.
 
 Command helpers use the remaining command timeout for each response read,
 including time already spent writing. Receiving a greeting or an event does not
 renew that timeout.
+Command writes use nonblocking sockets and deadline-bounded readiness waits, so
+a slowly draining peer cannot extend a write beyond the command budget.
 
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 

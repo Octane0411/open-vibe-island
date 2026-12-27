@@ -31,21 +31,6 @@ public final class BridgeCommandClient: @unchecked Sendable {
                 }
             }
 
-            var timeoutValue = timeval(
-                tv_sec: Int(timeout),
-                tv_usec: Int32((timeout - floor(timeout)) * 1_000_000)
-            )
-
-            guard setsockopt(
-                fileDescriptor,
-                SOL_SOCKET,
-                SO_SNDTIMEO,
-                &timeoutValue,
-                socklen_t(MemoryLayout<timeval>.size)
-            ) != -1 else {
-                throw BridgeTransportError.systemCallFailed("setsockopt", errno)
-            }
-
             let data = try BridgeCodec.encodeLine(.command(command))
             // The server may stop reading. Give up at the timeout instead of
             // retrying forever, so a stuck helper closes and frees the bridge.

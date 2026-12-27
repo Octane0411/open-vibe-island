@@ -3,6 +3,11 @@ import Darwin
 import Foundation
 
 public final class BridgeServer: @unchecked Sendable {
+    private struct RegistrationEvent {
+        let event: AgentEvent
+        var isBlocking = false
+    }
+
     private struct ClientConnection {
         let id: UUID
         let fileDescriptor: Int32
@@ -10,6 +15,9 @@ public final class BridgeServer: @unchecked Sendable {
         var role: BridgeClientRole?
         var buffer = Data()
         var scanCursor = 0
+        var awaitingRegistration = true
+        var registrationEvents: [RegistrationEvent] = []
+        var registrationBytes = 0
     }
 
     private struct PendingApproval {
@@ -309,6 +317,7 @@ public final class BridgeServer: @unchecked Sendable {
                     for envelope in envelopes {
                         if case let .command(command) = envelope {
                             handle(command, from: clientID)
+                            markBlockingRegistrationEvents()
                         }
                     }
 
@@ -343,6 +352,11 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func handle(_ command: BridgeCommand, from clientID: UUID) {
+        if case .registerClient = command {} else {
+            clients[clientID]?.awaitingRegistration = false
+            clients[clientID]?.registrationEvents.removeAll()
+            clients[clientID]?.registrationBytes = 0
+        }
         switch command {
         case let .registerClient(role):
             guard var client = clients[clientID] else {
@@ -350,9 +364,14 @@ public final class BridgeServer: @unchecked Sendable {
             }
 
             let needsCatchUp = client.role != .observer && role == .observer
+            let backlog = client.registrationEvents
+            client.awaitingRegistration = false
+            client.registrationEvents.removeAll()
+            client.registrationBytes = 0
             client.role = role
             clients[clientID] = client
             if needsCatchUp {
+                replayRegistrationEvents(backlog, to: clientID)
                 replayPendingInteractions(to: clientID)
             }
             send(.response(.acknowledged), to: clientID)
@@ -3957,12 +3976,88 @@ public final class BridgeServer: @unchecked Sendable {
     /// Catch up only the newly registered observer. Keep the session context
     /// with the pending hook: AppModel snapshots may not yet contain events
     /// missed before registration, and resolved hooks must not be replayed.
-    private func replayPendingInteractions(to clientID: UUID) {
-        let sessions = pendingApprovals.values.compactMap(\.session)
+    private var pendingReplaySessions: [AgentSession] {
+        pendingApprovals.values.compactMap(\.session)
             + pendingClaudeInteractions.values.compactMap(\.session)
             + pendingOpenCodeInteractions.values.compactMap(\.session)
+    }
 
-        for session in sessions.sorted(by: { $0.id < $1.id }) {
+    private func registrationSessionID(_ event: AgentEvent) -> String {
+        switch event {
+        case let .sessionStarted(payload): return payload.sessionID
+        case let .activityUpdated(payload): return payload.sessionID
+        case let .permissionRequested(payload): return payload.sessionID
+        case let .questionAsked(payload): return payload.sessionID
+        case let .sessionCompleted(payload): return payload.sessionID
+        case let .jumpTargetUpdated(payload): return payload.sessionID
+        case let .sessionMetadataUpdated(payload): return payload.sessionID
+        case let .claudeSessionMetadataUpdated(payload): return payload.sessionID
+        case let .geminiSessionMetadataUpdated(payload): return payload.sessionID
+        case let .openCodeSessionMetadataUpdated(payload): return payload.sessionID
+        case let .cursorSessionMetadataUpdated(payload): return payload.sessionID
+        case let .piSessionMetadataUpdated(payload): return payload.sessionID
+        case let .hermesSessionMetadataUpdated(payload): return payload.sessionID
+        case let .sessionHeartbeat(payload): return payload.sessionID
+        case let .actionableStateResolved(payload): return payload.sessionID
+        }
+    }
+
+    // Called after a command has installed its pending record. Remember this
+    // even after resolution, so an old blocking card cannot be resurrected.
+    private func markBlockingRegistrationEvents() {
+        let pending = pendingReplaySessions
+        for id in Array(clients.keys) {
+            guard var client = clients[id], client.awaitingRegistration else { continue }
+            for index in client.registrationEvents.indices {
+                let event = client.registrationEvents[index].event
+                let matches = pending.contains { session in
+                    switch event {
+                    case let .permissionRequested(payload):
+                        return payload.sessionID == session.id && payload.request == session.permissionRequest
+                    case let .questionAsked(payload):
+                        return payload.sessionID == session.id && payload.prompt == session.questionPrompt
+                    default: return false
+                    }
+                }
+                if matches { client.registrationEvents[index].isBlocking = true }
+            }
+            clients[id] = client
+        }
+    }
+
+    private func replayRegistrationEvents(_ backlog: [RegistrationEvent], to clientID: UUID) {
+        let pendingIDs = Set(pendingReplaySessions.map(\.id))
+        for entry in backlog {
+            let id = registrationSessionID(entry.event)
+            // Pending sessions are reconstructed once from their freshest
+            // context below, including the authoritative actionable request.
+            guard !pendingIDs.contains(id), !entry.isBlocking else { continue }
+            var event = entry.event
+            if case var .sessionStarted(payload) = event,
+               let current = localState.session(id: id) {
+                payload.title = current.title
+                payload.jumpTarget = current.jumpTarget
+                payload.codexMetadata = current.codexMetadata
+                payload.claudeMetadata = current.claudeMetadata
+                payload.geminiMetadata = current.geminiMetadata
+                payload.openCodeMetadata = current.openCodeMetadata
+                payload.cursorMetadata = current.cursorMetadata
+                payload.piMetadata = current.piMetadata
+                payload.hermesMetadata = current.hermesMetadata
+                payload.antigravityMetadata = current.antigravityMetadata
+                event = .sessionStarted(payload)
+            }
+            send(.event(event), to: clientID)
+        }
+    }
+
+    private func replayPendingInteractions(to clientID: UUID) {
+        for saved in pendingReplaySessions.sorted(by: { $0.id < $1.id }) {
+            var session = localState.session(id: saved.id) ?? saved
+            session.permissionRequest = session.permissionRequest ?? saved.permissionRequest
+            session.questionPrompt = session.questionPrompt ?? saved.questionPrompt
+            if session.permissionRequest != nil { session.phase = .waitingForApproval }
+            else if session.questionPrompt != nil { session.phase = .waitingForAnswer }
             send(.event(.sessionStarted(SessionStarted(
                 sessionID: session.id,
                 title: session.title,
@@ -4018,6 +4113,19 @@ public final class BridgeServer: @unchecked Sendable {
     /// helper fills its socket and blocks this queue, which stalls every
     /// other hook (#777).
     private func broadcast(_ envelopes: [BridgeEnvelope]) {
+        for envelope in envelopes {
+            guard case let .event(event) = envelope,
+                  let data = try? BridgeCodec.encodeLine(envelope) else { continue }
+            for id in Array(clients.keys) {
+                guard let client = clients[id], client.awaitingRegistration else { continue }
+                guard data.count <= 8 * 1_024 * 1_024 - client.registrationBytes else {
+                    removeClient(id)
+                    continue
+                }
+                clients[id]?.registrationEvents.append(RegistrationEvent(event: event))
+                clients[id]?.registrationBytes += data.count
+            }
+        }
         let clientIDs = clients.values
             .filter { $0.role == .observer }
             .map(\.id)

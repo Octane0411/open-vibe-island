@@ -26,6 +26,158 @@ import Testing
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
     @Test
+    func slowlyDrainingPeerCannotExtendWriteDeadline() throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let listener = try listenRaw(at: socketURL)
+        defer { close(listener); unlink(socketURL.path) }
+        let finished = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { finished.signal() }
+            var peer: Int32 = -1
+            let end = Date().addingTimeInterval(4)
+            while peer == -1 && Date() < end {
+                peer = accept(listener, nil, nil)
+                if peer == -1 { usleep(1_000) }
+            }
+            guard peer != -1 else { return }
+            defer { close(peer) }
+            try? makeSocketNonBlocking(peer)
+            var bytes = [UInt8](repeating: 0, count: 4_096)
+            while Date() < end {
+                if read(peer, &bytes, bytes.count) == 0 { break }
+                usleep(20_000)
+            }
+        }
+        defer { #expect(finished.wait(timeout: .now() + 5) == .success) }
+        let start = Date()
+        do {
+            _ = try BridgeCommandClient(socketURL: socketURL).send(
+                .processClaudeHook(ClaudeHookPayload(
+                    cwd: "/tmp", hookEventName: .userPromptSubmit,
+                    sessionID: "draining", prompt: String(repeating: "x", count: 2_000_000)
+                )), timeout: 0.5
+            )
+            Issue.record("Expected the slow write to time out")
+        } catch {
+            guard case .requestTimedOut = error as? BridgeTransportError else {
+                Issue.record("Expected requestTimedOut, got \(error)")
+                return
+            }
+        }
+        #expect(Date().timeIntervalSince(start) < 1.2)
+    }
+
+    @Test
+    func registrationRecoversHermesCompletionDespiteStaleSnapshot() throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connectRawClient(to: socketURL)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let client = BridgeCommandClient(socketURL: socketURL)
+        for name: HermesHookEventName in [.onSessionStart, .preApprovalRequest, .postLLMCall, .onSessionEnd] {
+            #expect(try client.send(.processHermesHook(HermesHookPayload(
+                hookEventName: name, sessionID: "missed-hermes", cwd: "/tmp",
+                extra: .object(["user_message": .string("Fix it"), "assistant_response": .string("Done"),
+                                "command": .string("pwd")])
+            ))) == .acknowledged)
+        }
+        server.updateStateSnapshot(SessionState())
+        let registration = try BridgeCodec.encodeLine(.command(.registerClient(role: .observer)))
+        try writeAll(registration, to: observer)
+        let replay = try readThroughResponse(from: observer)
+        var recovered = SessionState()
+        var completions = 0
+        var permissions = 0
+        var sawMetadata = false
+        for envelope in replay {
+            guard case let .event(event) = envelope else { continue }
+            if case .hermesSessionMetadataUpdated = event { sawMetadata = true }
+            if case .permissionRequested = event { permissions += 1 }
+            if case .sessionCompleted = event {
+                #expect(sawMetadata)
+                #expect(recovered.session(id: "missed-hermes")?.phase != .completed)
+                completions += 1
+            }
+            recovered.apply(event)
+        }
+        #expect(completions == 1)
+        #expect(permissions == 1)
+        #expect(recovered.session(id: "missed-hermes")?.phase == .completed)
+        #expect(recovered.session(id: "missed-hermes")?.hermesMetadata?.lastAssistantMessage == "Done")
+        #expect(recovered.session(id: "missed-hermes")?.hermesMetadata?.lastUserPrompt == "Fix it")
+        try writeAll(registration, to: observer)
+        #expect(try readThroughResponse(from: observer) == [.response(.acknowledged)])
+    }
+
+    @Test(arguments: [false, true])
+    func pendingReplayPreservesRepairedCodexTarget(snapshotHasRequest: Bool) throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+        let helper = try connectRawClient(to: socketURL)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(.processCodexHook(CodexHookPayload(
+            cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+            permissionMode: .default, sessionID: "repaired",
+            terminalApp: "Unknown", transcriptPath: nil
+        )))), to: helper)
+        let deadline = Date().addingTimeInterval(3)
+        while server.sessionStateSnapshotForTests().session(id: "repaired")?.permissionRequest == nil,
+              Date() < deadline { usleep(1_000) }
+        let saved = try #require(server.sessionStateSnapshotForTests().session(id: "repaired"))
+        let target = JumpTarget(terminalApp: "Codex.app", workspaceName: "tmp",
+                                paneTitle: "repaired", workingDirectory: "/tmp", codexThreadID: "thread")
+        var snapshot = SessionState()
+        snapshot.apply(.sessionStarted(SessionStarted(
+            sessionID: saved.id, title: saved.title, tool: .codex, summary: saved.summary,
+            timestamp: .now, jumpTarget: target
+        )))
+        if snapshotHasRequest, let request = saved.permissionRequest {
+            snapshot.apply(.permissionRequested(PermissionRequested(
+                sessionID: saved.id, request: request, timestamp: .now
+            )))
+        }
+        server.updateStateSnapshot(snapshot)
+        let observer = try connectRawClient(to: socketURL)
+        defer { close(observer) }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        var recovered = SessionState()
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope { recovered.apply(event) }
+        }
+        let session = try #require(recovered.session(id: saved.id))
+        #expect(session.jumpTarget == target)
+        #expect(session.isCodexAppSession)
+        #expect(session.permissionRequest == saved.permissionRequest)
+        #expect(session.phase == .waitingForApproval)
+    }
+
+    @Test
+    func registrationBacklogOverflowDisconnectsOnlyUnregisteredClient() throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connectRawClient(to: socketURL)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let client = BridgeCommandClient(socketURL: socketURL)
+        // Hermes caps each reply body at 20,000 characters. Send enough
+        // distinct events to exceed the encoded backlog limit after that cap.
+        for index in 0..<450 {
+            #expect(try client.send(.processHermesHook(HermesHookPayload(
+                hookEventName: .postLLMCall, sessionID: "overflow", cwd: "/tmp",
+                extra: .object(["assistant_response": .string(String(index) + String(repeating: "x", count: 20_000))])
+            )), timeout: 5) == .acknowledged)
+        }
+        var byte: UInt8 = 0
+        #expect(read(observer, &byte, 1) == 0)
+    }
+    @Test
     func unregisteredClientThatStopsReadingDoesNotBlockOtherHooks() throws {
         let socketURL = BridgeSocketLocation.uniqueTestURL()
         let server = BridgeServer(socketURL: socketURL)
@@ -150,6 +302,12 @@ struct BridgeSlowClientTests {
         // the server has stored the interaction. This pins the startup race.
         let lateObserver = try connectRawClient(to: socketURL)
         defer { close(lateObserver) }
+        let resolvedObserver = try connectRawClient(to: socketURL)
+        defer { close(resolvedObserver) }
+        _ = try readThroughEnvelope(from: resolvedObserver) {
+            if case .hello = $0 { return true }
+            return false
+        }
         let helper = try connectRawClient(to: socketURL)
         defer { close(helper) }
         let sessionID = "late-observer-session"
@@ -241,6 +399,13 @@ struct BridgeSlowClientTests {
 
         // A reconnect after resolution must not resurrect the old card, even
         // if the app has not yet pushed its updated session snapshot.
+        try writeAll(registration, to: resolvedObserver)
+        let resolvedReplay = try readThroughResponse(from: resolvedObserver)
+        #expect(!resolvedReplay.contains { envelope in
+            if case .event(.permissionRequested) = envelope { return true }
+            if case .event(.questionAsked) = envelope { return true }
+            return false
+        })
         let reconnect = try connectRawClient(to: socketURL)
         defer { close(reconnect) }
         try writeAll(registration, to: reconnect)
