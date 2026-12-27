@@ -1460,9 +1460,8 @@ final class AppModel {
 
         let resolution = permissionResolution(for: approved)
         dismissNotificationSurfaceIfPresent(for: sessionID)
-        state.resolvePermission(sessionID: session.id, resolution: resolution)
-        synchronizeSelection()
-        refreshOverlayPlacementIfVisible()
+        // Keep request identity until the bridge publishes the resolution,
+        // including requests without a retained helper and failed sends.
 
         send(
             .resolvePermission(sessionID: session.id, resolution: resolution),
@@ -1493,9 +1492,7 @@ final class AppModel {
         }
 
         dismissNotificationSurfaceIfPresent(for: sessionID)
-        state.resolvePermission(sessionID: session.id, resolution: resolution)
-        synchronizeSelection()
-        refreshOverlayPlacementIfVisible()
+        // As with the Boolean approval entry point, the bridge owns cleanup.
 
         send(
             .resolvePermission(sessionID: session.id, resolution: resolution),

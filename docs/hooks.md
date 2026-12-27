@@ -25,7 +25,10 @@ including runtime flags carried explicitly by the transport payload. Restoration
 does not trigger process-alive marking, start notifications or Watch events.
 Replayed events do not trigger attachment or process-alive marking in app
 monitoring. Accepted events still update session state, and live bridge events
-retain their monitoring updates.
+retain their monitoring updates. Replayed starts preserve existing attachment,
+end-state and heartbeat monitoring values. An absent session can recover its
+presentation without claiming fresh process liveness. Heartbeat timestamps never
+move backward; replayed heartbeats do not reset process counters or reconnect grace.
 The app and its in-process bridge share this event schema. Command helpers keep
 their existing request/response protocol.
 
@@ -39,9 +42,12 @@ supplies the resolution baseline when an app snapshot is missing or predates
 the pending action. The server does not emit an uncorrelated cleanup event when
 it cannot identify an action to clear.
 
-Answering a question keeps its state until the bridge emits the resolution.
-This preserves the question identity in app snapshots and leaves the action
-available if sending fails. Codex app-server waiting flags preserve existing
+Approving or denying permission and answering a question keep the request until
+the bridge emits its resolution. This preserves request identity in app snapshots,
+including permissions without a retained helper, and leaves the action available
+if sending fails. When no helper owns a permission, the bridge publishes correlated
+cleanup instead of claiming to deliver an approval or denial to the agent.
+Codex app-server waiting flags preserve existing
 requests. Repeated waiting flags keep a status placeholder's identity; a changed
 waiting kind resolves and replaces it. Resumed status or a new turn can clear
 placeholders, but those signals cannot clear a hook-owned request.

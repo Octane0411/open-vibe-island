@@ -199,6 +199,19 @@ public struct SessionState: Equatable, Sendable {
                 session.heartbeatReconnectStartedAt = nil
             }
             session.processNotSeenCount = 0
+            if event.isReplay {
+                // Historical starts restore presentation, not fresh evidence
+                // that a process is alive or an ended session has reopened.
+                session.attachmentState = previous?.attachmentState ?? .stale
+                session.isSessionEnded = previous?.isSessionEnded ?? false
+                session.isProcessAlive = previous?.isProcessAlive ?? false
+                session.processNotSeenCount = previous?.processNotSeenCount ?? 0
+                if let previous {
+                    session.isHookManaged = previous.isHookManaged
+                    session.lastHeartbeatAt = previous.lastHeartbeatAt
+                    session.heartbeatReconnectStartedAt = previous.heartbeatReconnectStartedAt
+                }
+            }
             upsert(session)
 
         case let .activityUpdated(payload):
@@ -365,21 +378,26 @@ public struct SessionState: Equatable, Sendable {
             guard let recoverySession = payload.recoverySession else {
                 return
             }
-            apply(.sessionStarted(recoverySession))
+            let start = AgentEvent.sessionStarted(recoverySession)
+            apply(event.isReplay ? .replayed(start) : start)
             apply(event)
 
         case let .sessionHeartbeat(payload):
             guard var session = sessionsByID[payload.sessionID],
                   (session.tool == .pi || session.tool == .ohMyPi),
-                  !session.isSessionEnded else {
+                  !session.isSessionEnded,
+                  payload.timestamp >= (session.lastHeartbeatAt ?? .distantPast),
+                  payload.timestamp >= (session.heartbeatReconnectStartedAt ?? .distantPast) else {
                 return
             }
 
-            session.isHookManaged = true
-            session.isProcessAlive = true
-            session.processNotSeenCount = 0
             session.lastHeartbeatAt = payload.timestamp
-            session.heartbeatReconnectStartedAt = nil
+            if !event.isReplay {
+                session.isHookManaged = true
+                session.isProcessAlive = true
+                session.processNotSeenCount = 0
+                session.heartbeatReconnectStartedAt = nil
+            }
             upsert(session)
 
         case let .actionableStateResolved(payload):
