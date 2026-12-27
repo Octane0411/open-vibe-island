@@ -6,6 +6,37 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test(arguments: [false, true], [false, true])
+    func completionMonitoringDistinguishesReplayFromLiveEvents(isReplay: Bool, isHookManaged: Bool) throws {
+        let model = AppModel()
+        let timestamp = Date.now.addingTimeInterval(-10)
+        var completed = AgentSession(
+            id: "replay-liveness", title: "Codex", tool: .codex,
+            phase: .completed, summary: "Previous summary", updatedAt: timestamp
+        )
+        completed.isHookManaged = isHookManaged
+        completed.isSessionEnded = true
+        completed.attachmentState = .detached
+        completed.isProcessAlive = false
+        completed.processNotSeenCount = 7
+        model.state = SessionState(sessions: [completed])
+        let completion = AgentEvent.sessionCompleted(SessionCompleted(
+            sessionID: completed.id, summary: "Final reply", timestamp: timestamp
+        ))
+
+        model.applyTrackedEvent(isReplay ? .replayed(completion) : completion)
+
+        let result = try #require(model.state.session(id: completed.id))
+        #expect(result.summary == "Final reply")
+        #expect(result.phase == .completed)
+        #expect(result.lastCompletionAt == timestamp)
+        #expect(result.attachmentState == (isReplay ? .detached : .attached))
+        #expect(result.isProcessAlive == !isReplay)
+        #expect(result.processNotSeenCount == (isReplay ? 7 : 0))
+        #expect(result.isSessionEnded)
+        #expect(result.isVisibleInIsland == (!isReplay && !isHookManaged))
+    }
+
     @Test
     func lateRolloutCompletionCanNotifyWatchWithoutChangingLocalState() {
         let events = AppWatchEventRecorder()

@@ -1620,7 +1620,7 @@ final class AppModel {
 
         state.apply(deliveredEvent)
         reconcileIslandSurfaceAfterStateChange()
-        if ingress == .bridge {
+        if ingress == .bridge && !deliveredEvent.isReplay {
             monitoring.markSessionAttached(for: event)
             monitoring.markSessionProcessAlive(for: event)
         }

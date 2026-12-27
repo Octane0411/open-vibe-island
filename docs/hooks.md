@@ -34,6 +34,9 @@ not a lifecycle start: existing sessions keep their requests, phase, display tim
 attachment and liveness decisions. Absent sessions receive the retained baseline,
 including runtime flags carried explicitly by the transport payload. Restoration
 does not trigger process-alive marking, start notifications or Watch events.
+Replayed events do not trigger attachment or process-alive marking in app
+monitoring. Accepted events still update session state, and live bridge events
+retain their monitoring updates.
 Only real session starts or supplied restoration context count as initialized;
 an event without a baseline cannot suppress a later baseline or pending fallback.
 The app and its in-process bridge share this event schema. Command helpers keep
@@ -48,6 +51,9 @@ activity clocks, which context restoration can advance. Pending hook context
 supplies the resolution baseline when an app snapshot is missing or predates
 the pending action. The server does not emit an uncorrelated cleanup event when
 it cannot identify an action to clear.
+Replay baselines remove obsolete blocking controls but retain their waiting
+phase until queued cleanup applies the resolved summary and timestamps. Empty
+receivers and receivers already holding the request receive the same cleanup.
 
 Answering a question keeps its state until the bridge emits the resolution.
 This preserves the question identity in app snapshots and leaves the action

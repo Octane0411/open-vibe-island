@@ -25,6 +25,88 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"])
+    func disconnectedRequestReplayPreservesCleanupDetails(kind: String) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let id = "disconnect-baseline"
+        let hook: BridgeCommand
+        if kind == "codex-permission" {
+            hook = .processCodexHook(CodexHookPayload(
+                cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+                permissionMode: .default, sessionID: id, transcriptPath: nil
+            ))
+        } else if kind.hasPrefix("opencode") {
+            hook = .processOpenCodeHook(OpenCodeHookPayload(
+                hookEventName: kind.hasSuffix("question") ? .questionAsked : .permissionRequest,
+                sessionID: id, cwd: "/tmp", toolName: "Bash", questionText: "Which environment?"
+            ))
+        } else {
+            let isQuestion = kind.hasSuffix("question")
+            hook = .processClaudeHook(ClaudeHookPayload(
+                cwd: "/tmp", hookEventName: .permissionRequest, sessionID: id,
+                toolName: isQuestion ? "AskUserQuestion" : "Bash",
+                toolInput: isQuestion
+                    ? .object(["questions": .array([.object([
+                        "question": .string("Which environment?"),
+                        "header": .string("Env"),
+                        "options": .array([.object(["label": .string("Staging")])]),
+                    ])])])
+                    : .object(["command": .string("pwd")])
+            ))
+        }
+        let helper = try connectRawClient(to: url)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(hook)), to: helper)
+        let deadline = Date.now.addingTimeInterval(5)
+        while server.sessionStateSnapshotForTests().session(id: id)?.actionableRequestID == nil,
+              Date.now < deadline { usleep(1_000) }
+        let pending = try #require(server.sessionStateSnapshotForTests().session(id: id))
+        let requestID = try #require(pending.actionableRequestID)
+        #expect(pending.phase == (kind.hasSuffix("question") ? .waitingForAnswer : .waitingForApproval))
+
+        // Connect after the request so catch-up must restore a baseline, then
+        // disconnect the helper before this observer registers.
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        #expect(shutdown(helper, SHUT_RDWR) == 0)
+        while server.sessionStateSnapshotForTests().session(id: id)?.actionableRequestID != nil,
+              Date.now < deadline { usleep(1_000) }
+        try #require(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let events = try readThroughResponse(from: observer).compactMap { envelope -> AgentEvent? in
+            if case let .event(event) = envelope { return event }
+            return nil
+        }
+        let cleanup = try #require(events.compactMap { event -> ActionableStateResolved? in
+            if case let .actionableStateResolved(payload) = event.originalEvent { return payload }
+            return nil
+        }.first)
+        #expect(cleanup.resolvedRequestID == requestID)
+        #expect(cleanup.summary == (kind.hasPrefix("opencode") ? "Plugin process disconnected." : "Hook process disconnected."))
+        for initial in [[], [pending]] {
+            var receiver = SessionState(sessions: initial)
+            for event in events {
+                // Obsolete controls must never become actionable on an empty receiver.
+                if initial.isEmpty, case let .sessionContextRestored(payload) = event {
+                    #expect(payload.session.actionableRequestID == nil)
+                }
+                receiver.apply(event)
+            }
+            let resolved = try #require(receiver.session(id: id))
+            #expect(resolved.phase == .running)
+            #expect(resolved.permissionRequest == nil)
+            #expect(resolved.questionPrompt == nil)
+            #expect(resolved.actionableRequestAt == nil)
+            #expect(resolved.summary == cleanup.summary)
+            #expect(resolved.updatedAt == cleanup.timestamp)
+            #expect(resolved.lastActivityAt == cleanup.timestamp)
+        }
+    }
+
     @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [false, true])
     func appServerStatusCannotPreventPendingHookDisconnectCleanup(flag: String, missedHook: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()

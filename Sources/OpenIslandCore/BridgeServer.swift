@@ -4108,13 +4108,13 @@ public final class BridgeServer: @unchecked Sendable {
                let baseline = baselines[id], eventIndex >= baseline.eventIndex {
                 if case .sessionStarted = event {} else {
                     var context = replayContext(baseline.session)
+                    // Remove obsolete controls, but retain the waiting phase
+                    // so queued cleanup still applies its summary and clocks.
                     if let request = context.permissionRequest, blockingRequestIDs.contains(request.id) {
                         context.permissionRequest = nil
-                        if context.phase == .waitingForApproval { context.phase = .running }
                     }
                     if let prompt = context.questionPrompt, blockingRequestIDs.contains(prompt.id) {
                         context.questionPrompt = nil
-                        if context.phase == .waitingForAnswer { context.phase = .running }
                     }
                     send(.event(.sessionContextRestored(SessionContextRestored(session: context))), to: clientID)
                     initialized.insert(id)
