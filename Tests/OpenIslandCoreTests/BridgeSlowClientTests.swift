@@ -55,6 +55,16 @@ struct BridgeSlowClientTests {
         completed.summary = "Already completed"
         completed.updatedAt = .now
         completed.lastCompletionAt = completed.updatedAt
+        // Exact snapshot comparison needs the wire format's date precision.
+        // Converting Date to epoch milliseconds can round by one floating bit.
+        var encoded = try BridgeCodec.encodeLine(.event(.sessionContextRestored(SessionContextRestored(session: completed))))
+        var cursor = 0
+        let envelope = try #require(BridgeCodec.decodeLines(from: &encoded, scanCursor: &cursor).first)
+        guard case let .event(.sessionContextRestored(context)) = envelope else {
+            Issue.record("Expected session context")
+            return
+        }
+        completed = context.session
         server.updateStateSnapshot(SessionState(sessions: [completed]))
         #expect(server.sessionStateSnapshotForTests().session(id: completed.id) == completed)
         #expect(shutdown(helper, SHUT_RDWR) == 0)

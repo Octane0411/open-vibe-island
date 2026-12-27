@@ -5,6 +5,25 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+    @Test
+    func replayedResolutionPreservesNewerPlaceholderDisplayTime() throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "replayed-placeholder", title: "Codex", tool: .codex,
+                                   phase: .waitingForApproval, summary: "Waiting", updatedAt: start.addingTimeInterval(5),
+                                   permissionRequest: PermissionRequest(title: "Waiting", summary: "Status", affectedPath: "", isStatusPlaceholder: true))
+        session.lastActivityAt = start
+        var state = SessionState(sessions: [session])
+        state.apply(.replayed(.activityUpdated(SessionActivityUpdated(
+            sessionID: session.id, summary: "Hook disconnected", phase: .running,
+            timestamp: start.addingTimeInterval(3), resolvedRequestID: UUID(), resolvedRequestIssuedAt: start.addingTimeInterval(2)
+        ))))
+        let resolved = try #require(state.session(id: session.id))
+        #expect(resolved.phase == .running)
+        #expect(resolved.actionableRequestID == nil)
+        #expect(resolved.updatedAt == session.updatedAt)
+        #expect(resolved.lastActivityAt == start.addingTimeInterval(3))
+    }
+
     @Test(arguments: [false, true])
     func rejectedOldBoundaryCannotIdentifyANewerUnidentifiedTurn(replay: Bool) {
         let start = Date(timeIntervalSince1970: 10_000)

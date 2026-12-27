@@ -8,6 +8,64 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [0.5, 1.0, 2.0], ["live", "restored", "replay", "restored-replay"])
+    func foldedTurnAfterUnidentifiedStatusUsesProductionHistory(boundaryOffset: Double, delivery: String) throws {
+        let replay = delivery.contains("replay")
+        let restore = delivery.hasPrefix("restored")
+        let start = Date(timeIntervalSince1970: 10_000)
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        let id = "folded-after-idle"
+        var state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "A running", updatedAt: start)])
+        let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
+                                                                 timestamp: start.addingTimeInterval(1), codexTurnID: "A"))
+        state.apply(first)
+        relay.notifyEvent(first, session: state.session(id: id))
+        // Reconnection can miss turn/started but receive an anonymous idle status.
+        for event in CodexAppServerStatusReducer.events(threadID: id, status: CodexThreadStatus(type: .idle, activeFlags: []),
+                                                       session: state.session(id: id), at: start.addingTimeInterval(5)) {
+            state.apply(event)
+        }
+        if restore {
+            let session = try #require(state.session(id: id))
+            let record = CodexTrackedSessionRecord(session: session)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            state = SessionState(sessions: [try decoder.decode(CodexTrackedSessionRecord.self, from: encoder.encode(record)).session])
+        }
+        let before = try #require(state.session(id: id))
+        #expect(before.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
+        let old = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start.addingTimeInterval(1), isCompleted: true, turnID: "A")
+        let next = CodexRolloutSnapshot(summary: "B done", phase: .completed, updatedAt: start.addingTimeInterval(4),
+                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(boundaryOffset))
+        let events = CodexRolloutReducer.events(from: old, to: next, sessionID: id, transcriptPath: "/tmp/folded-after-idle")
+        for _ in 0..<2 {
+            for event in events {
+                let delivered = replay ? AgentEvent.replayed(event) : event
+                if state.accepts(delivered) {
+                    state.apply(delivered)
+                } else {
+                    state.applyRejectedEvent(delivered)
+                    if case let .sessionCompleted(payload) = event {
+                        relay.notifyLateCompletion(payload, session: state.session(id: id))
+                    }
+                }
+            }
+        }
+        let advances = boundaryOffset > 1 && !replay
+        let after = try #require(state.session(id: id))
+        #expect(after.completionEvidence?.codexTurnID == (advances ? "B" : "A"))
+        #expect(after.phase == before.phase)
+        #expect(after.summary == before.summary)
+        #expect(after.updatedAt == before.updatedAt)
+        #expect(after.lastActivityAt == before.lastActivityAt)
+        #expect(after.lastCompletionAt == before.lastCompletionAt)
+        #expect(recorder.completionCount == (advances ? 2 : 1))
+    }
+
     @Test(arguments: [2.0, 3.0, 5.0], [false, true])
     func receiptTimedStartCannotOverrideUnidentifiedCompletionOrder(completionOffset: Double, previousIdentified: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)

@@ -80,10 +80,11 @@ presentation without claiming fresh process liveness. Heartbeat timestamps never
 move backward; replayed heartbeats do not reset process counters or reconnect grace.
 The app and its in-process bridge share this event schema. Command helpers keep
 their existing request/response protocol.
-Registration catch-up omits obsolete blocking controls. Their correlated cleanup
-is replayed as a running activity transition, so receivers that connected before
-the request still apply the disconnect summary and timestamps. Existing receivers
-retain the same request-identity and lifecycle freshness checks.
+Registration catch-up omits obsolete blocking controls. If cleanup resumed a
+waiting session, replay carries that running transition so receivers that
+connected before the request still apply the disconnect summary and timestamps.
+Cleanup that left an already-completed session unchanged cannot reopen it during
+replay. Existing receivers retain request-identity and lifecycle freshness checks.
 
 Resolution events carry the UUID and issue time of the permission or question
 they finish. Approvals and answers clear that action; denials complete it.
@@ -164,6 +165,12 @@ activity. A permission or question received before its turn boundary cannot
 prevent the accepted boundary from recording the turn ID. Activity evidence
 remains monotonic. Rejected boundaries retain the activity freshness check, so
 an older boundary cannot assign its ID to newer unidentified activity.
+An identified completion also retains its own timestamp separately from later
+status receipt times. After reconnect, a folded rollout boundary may advance the
+turn identity without changing presentation when its original start is strictly
+newer than the previous turn's known activity, start, and completion evidence.
+Older or equal boundaries and historical replays cannot use this exception.
+The completion evidence remains available after registry restoration.
 
 When the previous Watch completion had no ID, a matching observed start still
 requires a completion newer than that delivery. A delayed receipt-timed start
