@@ -53,8 +53,9 @@ public struct SessionState: Equatable, Sendable {
         return sessionsByID[id]
     }
 
-    /// Replay uses lifecycle freshness. Live metadata can arrive from a slower
-    /// source (for example Codex rollouts) after the corresponding completion.
+    /// Historical context uses lifecycle freshness. Live context follows delivery
+    /// order: producer timestamps cannot be compared with another source's
+    /// lifecycle receipt time (for example Codex app-server status).
     public func accepts(_ event: AgentEvent) -> Bool {
         let id: String
         let timestamp: Date
@@ -81,21 +82,28 @@ public struct SessionState: Equatable, Sendable {
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
             isHistoricalRequest = true
         case let .jumpTargetUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .sessionMetadataUpdated(p):
-            if p.source == .rollout, !event.isReplay { return true }
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .claudeSessionMetadataUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .geminiSessionMetadataUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .openCodeSessionMetadataUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .cursorSessionMetadataUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .piSessionMetadataUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .hermesSessionMetadataUpdated(p):
+            guard event.isReplay else { return true }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         default: return true
         }

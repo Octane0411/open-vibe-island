@@ -64,6 +64,49 @@ struct AppModelSessionListTests {
         #expect(merged.lastCompletionAt == now)
     }
 
+    @Test(arguments: [false, true])
+    func delayedHookContextReachesAppOnlyForLiveDelivery(isReplay: Bool) throws {
+        let model = AppModel()
+        model.suppressFrontmostNotifications = false
+        let now = Date.now
+        let session = AgentSession(
+            id: "delayed-hook", title: "Codex", tool: .codex, phase: .completed,
+            summary: "Turn completed.", updatedAt: now,
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Previous reply")
+        )
+        model.state = SessionState(sessions: [session])
+        let target = JumpTarget(
+            terminalApp: "Codex.app", workspaceName: "Workspace", paneTitle: "Thread",
+            codexThreadID: session.id
+        )
+        let events: [AgentEvent] = [
+            .sessionMetadataUpdated(SessionMetadataUpdated(
+                sessionID: session.id, codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Final reply"),
+                timestamp: now.addingTimeInterval(-1)
+            )),
+            .jumpTargetUpdated(JumpTargetUpdated(
+                sessionID: session.id, jumpTarget: target, timestamp: now.addingTimeInterval(-1)
+            ))
+        ]
+        for event in events {
+            model.applyTrackedEvent(isReplay ? .replayed(event) : event, ingress: .bridge)
+        }
+        let result = try #require(model.state.session(id: session.id))
+        if isReplay {
+            #expect(result == session)
+        } else {
+            #expect(result.codexMetadata?.lastAssistantMessage == "Final reply")
+            #expect(result.jumpTarget == target)
+            #expect(result.isCodexAppSession)
+        }
+        #expect(result.phase == .completed)
+        #expect(result.summary == session.summary)
+        #expect(result.lastActivityAt == session.lastActivityAt)
+        #expect(result.lastCompletionAt == now)
+        #expect(result.updatedAt == now)
+        #expect(model.notchStatus == .closed)
+    }
+
     @Test
     func completionReplayNotifiesOnceAfterPreviouslyCompletedTurn() {
         let model = AppModel()

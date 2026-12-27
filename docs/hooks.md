@@ -113,12 +113,13 @@ completion to notify an app that still displays the previous completed turn.
 Duplicate completions do not repeat island or Watch notifications. Historical
 events are explicitly wrapped as `replayed`; their requests, metadata and jump
 targets cannot replace newer lifecycle state. Current pending requests use
-unwrapped events and remain authoritative. Codex rollout
-metadata is explicitly source-tagged: its timestamps come from the transcript,
-while app-server completion timestamps describe delivery. A delayed rollout
-reply can update content after that completion without moving the display
-timestamp backward or repeating the completion notification. Other sources
-retain lifecycle freshness checks, as does historical replay.
+unwrapped events and remain authoritative. Live metadata and jump-target updates
+follow delivery order without a lifecycle freshness gate. Hook and transcript
+timestamps describe production, while Codex app-server status timestamps describe
+receipt, so comparing them can discard an undelivered reply or navigation repair.
+These content updates preserve phase, pending controls, activity and completion
+clocks, and never move the display timestamp backward or emit another completion.
+Historical replay retains lifecycle freshness checks regardless of metadata source.
 
 The Watch relay tracks completion delivery separately from the app's displayed
 phase. A local denial or app-server completion cannot suppress the first Watch
