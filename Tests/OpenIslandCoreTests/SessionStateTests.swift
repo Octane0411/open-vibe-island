@@ -5,6 +5,92 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+    @Test(arguments: [false, true], [false, true])
+    func acceptedBoundaryPreservesLaterRequestActivity(isQuestion: Bool, cleanupBeforeBoundary: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "request-before-boundary", title: "Codex", tool: .codex,
+                                   phase: .completed, summary: "A done", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: start, codexTurnID: "A")
+        var state = SessionState(sessions: [session])
+        let requestID = UUID()
+        let request: AgentEvent = isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: session.id, prompt: QuestionPrompt(id: requestID, title: "Choose", options: ["Yes"]), timestamp: start.addingTimeInterval(3)))
+            : .permissionRequested(PermissionRequested(sessionID: session.id, request: PermissionRequest(id: requestID, title: "Approve", summary: "Tool", affectedPath: "/tmp"), timestamp: start.addingTimeInterval(3)))
+        state.apply(request)
+        if cleanupBeforeBoundary {
+            state.apply(.actionableStateResolved(ActionableStateResolved(sessionID: session.id, summary: "Resolved", timestamp: start.addingTimeInterval(3.5), resolvedRequestID: requestID)))
+        }
+        let boundary = SessionActivityUpdated(sessionID: session.id, summary: "B running", phase: .running,
+                                             timestamp: start.addingTimeInterval(4), codexTurnID: "B", startsNewTurn: true,
+                                             codexTurnStartedAt: start.addingTimeInterval(2))
+        #expect(state.accepts(.activityUpdated(boundary)))
+        #expect(state.acceptsRolloutActivity(boundary))
+        state.apply(.activityUpdated(boundary))
+        let current = try #require(state.session(id: session.id))
+        #expect(current.completionEvidence?.codexTurnID == "B")
+        #expect(current.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(2).timeIntervalSince1970)
+        #expect(current.completionEvidence?.activity == start.addingTimeInterval(3).timeIntervalSince1970)
+        #expect(current.actionableRequestID == (cleanupBeforeBoundary ? nil : requestID))
+        if !cleanupBeforeBoundary {
+            state.apply(.actionableStateResolved(ActionableStateResolved(sessionID: session.id, summary: "Resolved", timestamp: start.addingTimeInterval(4.5), resolvedRequestID: requestID)))
+        }
+        let completion = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "B done", timestamp: start.addingTimeInterval(5), codexTurnID: "B"))
+        #expect(state.accepts(completion))
+        state.apply(completion)
+        #expect(state.session(id: session.id)?.phase == .completed)
+        #expect(state.session(id: session.id)?.summary == "B done")
+        let completed = state
+        state.apply(.replayed(.activityUpdated(boundary)))
+        state.apply(.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Old A", timestamp: start.addingTimeInterval(6), codexTurnID: "A")))
+        #expect(state == completed)
+    }
+
+    @Test(arguments: ["A", "B"])
+    func rolloutBoundaryIsComparedWithReceiversCompletedTurn(receiverTurn: String) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "watcher-behind", title: "Codex", tool: .codex,
+                                   phase: .completed, summary: "Receiver done", updatedAt: start.addingTimeInterval(3))
+        session.completionEvidence = SessionCompletionEvidence(activity: start, codexTurnID: receiverTurn)
+        var state = SessionState(sessions: [session])
+        let oldSnapshot = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start, isCompleted: true, turnID: "A")
+        let running = CodexRolloutSnapshot(summary: "B tool", phase: .running, updatedAt: start.addingTimeInterval(4),
+                                          turnID: "B", turnStartedAt: start.addingTimeInterval(2))
+        let event = try #require(CodexRolloutReducer.events(from: oldSnapshot, to: running, sessionID: session.id, transcriptPath: "/tmp/watcher-behind").last)
+        guard case let .activityUpdated(payload) = event else { Issue.record("Expected rollout activity"); return }
+        #expect(payload.startsNewTurn == true)
+        #expect(state.accepts(event))
+        let allowed = state.acceptsRolloutActivity(payload)
+        #expect(allowed == (receiverTurn == "A"))
+        if allowed { state.apply(event) }
+        if receiverTurn == "B" {
+            #expect(state.session(id: session.id) == session)
+        } else {
+            #expect(state.session(id: session.id)?.phase == .running)
+            #expect(state.session(id: session.id)?.completionEvidence?.codexTurnID == "B")
+        }
+    }
+
+    @Test
+    func restoredActiveTurnCanReopenThePreviousCompletionCard() {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var previous = AgentSession(id: "context-boundary", title: "Codex", tool: .codex,
+                                    phase: .completed, summary: "A done", updatedAt: start)
+        previous.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: "A")
+        var state = SessionState(sessions: [previous])
+        var context = AgentSession(id: previous.id, title: "Codex", tool: .codex,
+                                   phase: .running, summary: "B running", updatedAt: start.addingTimeInterval(2))
+        context.completionEvidence = SessionCompletionEvidence(activity: start.addingTimeInterval(2), codexTurnID: "B", codexTurnStartedAt: start.addingTimeInterval(1))
+        state.apply(.sessionContextRestored(SessionContextRestored(session: context)))
+        #expect(state.session(id: previous.id)?.phase == .completed)
+        #expect(state.session(id: previous.id)?.completionEvidence?.codexTurnID == "B")
+        let boundary = SessionActivityUpdated(sessionID: previous.id, summary: "B tool", phase: .running,
+                                             timestamp: start.addingTimeInterval(3), codexTurnID: "B", startsNewTurn: true,
+                                             codexTurnStartedAt: start.addingTimeInterval(1))
+        #expect(state.acceptsRolloutActivity(boundary))
+        state.apply(.activityUpdated(boundary))
+        #expect(state.session(id: previous.id)?.phase == .running)
+        #expect(state.session(id: previous.id)?.completionEvidence?.activity == start.addingTimeInterval(2).timeIntervalSince1970)
+    }
 
     @Test(arguments: [false, true], [SessionPhase.running, .completed])
     func staleCleanupRetiresMatchingControlsWithoutApplyingItsLifecycle(isQuestion: Bool, latestPhase: SessionPhase) throws {

@@ -120,18 +120,19 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 let turnID = payload.codexTurnID ?? session.completionEvidence?.codexTurnID
                 if let previous = completionDeliveries[payload.sessionID] {
                     if let turnID, turnID == previous.codexTurnID { return false }
-                    // A separately observed start also proves a new turn after
-                    // a legacy completion without an ID. Identity learned only
-                    // from another completion cannot establish that boundary.
-                    let hasNewTurn = turnID != nil
-                        && turnID != previous.codexTurnID && turnID == session.completionEvidence?.codexTurnID
-                        && (previous.codexTurnID != nil
-                            || (session.completionEvidence?.codexTurnStartedAt ?? -.infinity) > previous.timestamp.timeIntervalSince1970)
-                    guard hasNewTurn || payload.timestamp > previous.timestamp else { return false }
+                    let matchesCurrentTurn = turnID != nil && turnID == session.completionEvidence?.codexTurnID
+                    let identifiesDifferentTurn = matchesCurrentTurn && previous.codexTurnID != nil
+                        && turnID != previous.codexTurnID
+                    // Only two known, different IDs can override completion
+                    // ordering. A receipt-timed start may be delayed for the
+                    // same turn as a previously unidentified completion.
+                    guard identifiesDifferentTurn || payload.timestamp > previous.timestamp else { return false }
+                    let hasObservedStart = matchesCurrentTurn
+                        && (session.completionEvidence?.codexTurnStartedAt ?? -.infinity) > previous.timestamp.timeIntervalSince1970
                     let hasNewActivity = (productionActivity(in: session) ?? .distantPast) > previous.timestamp
                     let hasNewAntigravityTurn = session.tool == .antigravity
                         && (turnCompletion ?? .distantPast) > (previous.antigravityCompletedAt ?? .distantPast)
-                    guard hasNewTurn || hasNewActivity || hasNewAntigravityTurn else { return false }
+                    guard identifiesDifferentTurn || hasObservedStart || hasNewActivity || hasNewAntigravityTurn else { return false }
                 }
                 completionDeliveries[payload.sessionID] = CompletionDelivery(
                     timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion, codexTurnID: turnID

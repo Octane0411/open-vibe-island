@@ -112,13 +112,21 @@ a different known turn is rejected. When no turn ID is available, the relay need
 a production-time activity anchor and rejects completions older than it. A newly
 identified turn starts without such an anchor rather than borrowing one from the
 previous turn. Session snapshots and registries preserve this distinction.
-They also retain the identified turn's observed start time. A start newer than
-the previously delivered completion allows Watch notification even without its ID.
-An ID learned only from a repeated completion does not count as a new boundary.
+They also retain the identified turn's observed start time independently of newer
+activity. A permission or question received before its turn boundary cannot
+prevent the accepted boundary from recording the turn ID. Activity evidence
+remains monotonic.
+
+When the previous Watch completion had no ID, a matching observed start still
+requires a completion newer than that delivery. A delayed receipt-timed start
+cannot justify sending an older or equal completion again. Only two known,
+different turn IDs can bypass completion timestamp ordering. An ID learned only
+from a repeated completion does not count as a new boundary.
 
 When one rollout poll contains a complete new identified turn, its events include
-a running boundary before the completion. The app admits that boundary even if
-the previous turn is completed. Running snapshots from the same completed turn
+a running boundary before the completion. The app compares that boundary with
+the receiver's completed turn, since the watcher can lag behind it. A genuinely
+different turn may reopen the session. Running snapshots from the same completed turn
 remain suppressed, and repeated completions remain deduplicated. The boundary
 carries its original start time separately from the final snapshot timestamp,
 so an initial poll of an already notified turn cannot invent newer activity.

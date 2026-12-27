@@ -6,6 +6,30 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test(arguments: ["A", "B"])
+    func rolloutWatcherBehindReceiverCannotReopenItsCompletedTurn(receiverTurn: String) throws {
+        let recorder = AppWatchEventRecorder()
+        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
+        let start = Date.now.addingTimeInterval(-20)
+        model.state = SessionState(sessions: [AgentSession(id: "receiver-ahead", title: "Codex", tool: .codex,
+                                                         phase: .running, summary: "Working", updatedAt: start)])
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: "receiver-ahead", summary: "Receiver done",
+                                                                   timestamp: start.addingTimeInterval(3), codexTurnID: receiverTurn)))
+        let oldSnapshot = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start, isCompleted: true, turnID: "A")
+        let running = CodexRolloutSnapshot(summary: "B tool", phase: .running, updatedAt: start.addingTimeInterval(4),
+                                          turnID: "B", turnStartedAt: start.addingTimeInterval(2))
+        for event in CodexRolloutReducer.events(from: oldSnapshot, to: running, sessionID: "receiver-ahead", transcriptPath: "/tmp/receiver-ahead") {
+            model.applyTrackedEvent(event, ingress: .rollout)
+        }
+        #expect(model.state.session(id: "receiver-ahead")?.phase == (receiverTurn == "B" ? .completed : .running))
+        #expect(model.state.session(id: "receiver-ahead")?.lastCompletionAt == start.addingTimeInterval(3))
+        if receiverTurn == "B" { #expect(model.state.session(id: "receiver-ahead")?.summary == "Receiver done") }
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: "receiver-ahead", summary: "B done",
+                                                                   timestamp: start.addingTimeInterval(5), codexTurnID: "B")), ingress: .rollout)
+        #expect(model.state.session(id: "receiver-ahead")?.phase == .completed)
+        #expect(recorder.completionCount == (receiverTurn == "B" ? 1 : 2))
+    }
+
     @Test(arguments: [false, true])
     func rolloutNewTurnReopensCompletedSessionAndDeliversCompletion(splitPoll: Bool) throws {
         let recorder = AppWatchEventRecorder()

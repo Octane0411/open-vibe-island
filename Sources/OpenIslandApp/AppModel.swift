@@ -1677,13 +1677,9 @@ final class AppModel {
             return !state.isNewCompletion(payload)
         }()
 
-        // The watcher can read running activity before task_complete is flushed.
-        // Only an explicit new-turn boundary may reopen a completed session.
         if ingress == .rollout,
            case let .activityUpdated(payload) = event,
-           payload.phase == .running,
-           payload.startsNewTurn != true,
-           state.session(id: payload.sessionID)?.phase == .completed {
+           !state.acceptsRolloutActivity(payload) {
             return
         }
 
