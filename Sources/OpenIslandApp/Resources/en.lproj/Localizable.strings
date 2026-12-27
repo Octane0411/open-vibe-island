@@ -208,6 +208,7 @@
 "island.usageWaiting" = "Usage waiting";
 
 /* Island Panel - Approval */
+"action.sendFailed" = "Couldn't send your response. Please try again.";
 "approval.toolPermissionRequested" = "Tool permission requested";
 "approval.deny" = "No";
 "approval.allowOnce" = "Yes";

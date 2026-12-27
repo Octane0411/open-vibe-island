@@ -208,6 +208,7 @@
 "island.usageWaiting" = "等待用量数据";
 
 /* Island Panel - Approval */
+"action.sendFailed" = "未能发送您的回复，请重试。";
 "approval.toolPermissionRequested" = "请求工具权限";
 "approval.deny" = "拒绝";
 "approval.allowOnce" = "允许一次";

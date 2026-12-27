@@ -50,6 +50,11 @@ final class AppModel {
     var state = SessionState() {
         didSet {
             _cachedSessionBuckets = nil
+            actionSendAttempts = actionSendAttempts.filter { sessionID, attempt in
+                let session = state.session(id: sessionID)
+                return session?.phase.requiresAttention == true
+                    && session?.actionableRequestID == attempt.requestID
+            }
             pruneAgentsGridObservationTicketsIfNeeded()
             bridgeServer.updateStateSnapshot(state)
         }
@@ -255,6 +260,18 @@ final class AppModel {
         }
     }
     var isBridgeReady = false
+    private struct ActionSendAttempt {
+        let id = UUID()
+        let requestID: UUID
+        var failed = false
+    }
+    private var actionSendAttempts: [String: ActionSendAttempt] = [:]
+
+    func actionSendError(for sessionID: String) -> String? {
+        guard actionSendAttempts[sessionID]?.failed == true else { return nil }
+        return lang.t("action.sendFailed")
+    }
+
     var lastActionMessage = "Waiting for agent hook events..." {
         didSet {
             guard lastActionMessage != oldValue else {
@@ -585,6 +602,9 @@ final class AppModel {
     private var bridgeClient = LocalBridgeClient()
 
     @ObservationIgnored
+    private let bridgeCommandSender: (@MainActor @Sendable (BridgeCommand) async throws -> Void)?
+
+    @ObservationIgnored
     private let terminalJumpAction: @Sendable (JumpTarget) throws -> String
 
     @ObservationIgnored
@@ -660,8 +680,10 @@ final class AppModel {
         isNotificationSessionAlreadyFrontmost: @escaping @Sendable (AgentSession) async -> Bool = { session in
             await ForegroundTerminalSessionProbe().matches(session: session)
         },
-        watchRelay: WatchNotificationRelay? = nil
+        watchRelay: WatchNotificationRelay? = nil,
+        bridgeCommandSender: (@MainActor @Sendable (BridgeCommand) async throws -> Void)? = nil
     ) {
+        self.bridgeCommandSender = bridgeCommandSender
         self.terminalJumpAction = terminalJumpAction
         self.isNotificationSessionAlreadyFrontmost = isNotificationSessionAlreadyFrontmost
         UserDefaults.standard.register(defaults: [
@@ -1453,17 +1475,17 @@ final class AppModel {
         }
     }
 
-    func approvePermission(for sessionID: String, approved: Bool) {
+    @discardableResult
+    func approvePermission(for sessionID: String, approved: Bool) -> Task<Void, Never>? {
         guard let session = state.session(id: sessionID) else {
-            return
+            return nil
         }
 
         let resolution = permissionResolution(for: approved)
-        dismissNotificationSurfaceIfPresent(for: sessionID)
         // Keep request identity until the bridge publishes the resolution,
         // including requests without a retained helper and failed sends.
 
-        send(
+        return send(
             .resolvePermission(sessionID: session.id, resolution: resolution),
             userMessage: approved
                 ? "Approving permission for \(session.title)."
@@ -1471,9 +1493,10 @@ final class AppModel {
         )
     }
 
-    func approvePermission(for sessionID: String, action: ApprovalAction) {
+    @discardableResult
+    func approvePermission(for sessionID: String, action: ApprovalAction) -> Task<Void, Never>? {
         guard let session = state.session(id: sessionID) else {
-            return
+            return nil
         }
 
         let resolution: PermissionResolution
@@ -1491,10 +1514,9 @@ final class AppModel {
             message = "Always allowing for \(session.title)."
         }
 
-        dismissNotificationSurfaceIfPresent(for: sessionID)
         // As with the Boolean approval entry point, the bridge owns cleanup.
 
-        send(
+        return send(
             .resolvePermission(sessionID: session.id, resolution: resolution),
             userMessage: message
         )
@@ -1510,21 +1532,21 @@ final class AppModel {
         synchronizeSelection()
     }
 
-    func answerQuestion(for sessionID: String, answer: QuestionPromptResponse) {
+    @discardableResult
+    func answerQuestion(for sessionID: String, answer: QuestionPromptResponse) -> Task<Void, Never>? {
         guard let session = state.session(id: sessionID) else {
-            return
+            return nil
         }
         if session.tool == .antigravity {
             // Antigravity hooks are fire-and-forget and cannot deliver answers back.
             jumpToSession(session)
-            return
+            return nil
         }
 
-        dismissNotificationSurfaceIfPresent(for: sessionID)
         // The bridge needs the question identity to publish its resolution.
         // Keep it until that event arrives, including when sending fails.
 
-        send(
+        return send(
             .answerQuestion(sessionID: session.id, response: answer),
             userMessage: "Sending answer for \(session.title)."
         )
@@ -1549,17 +1571,43 @@ final class AppModel {
     }
 
 
-    private func send(_ command: BridgeCommand, userMessage: String) {
+    @discardableResult
+    private func send(_ command: BridgeCommand, userMessage: String) -> Task<Void, Never>? {
+        let sessionID: String
+        let requestID: UUID?
+        switch command {
+        case let .resolvePermission(id, _):
+            sessionID = id
+            requestID = state.session(id: id)?.permissionRequest?.id
+        case let .answerQuestion(id, _):
+            sessionID = id
+            requestID = state.session(id: id)?.questionPrompt?.id
+        default:
+            return nil
+        }
+        guard let requestID, state.session(id: sessionID)?.phase.requiresAttention == true else { return nil }
+        let attempt = ActionSendAttempt(requestID: requestID)
+        actionSendAttempts[sessionID] = attempt
         lastActionMessage = userMessage
 
-        Task { [weak self] in
-            guard let self else {
+        return Task { [weak self] in
+            guard let self, self.actionSendAttempts[sessionID]?.id == attempt.id else {
                 return
             }
 
             do {
-                try await self.bridgeClient.send(command)
+                if let sender = self.bridgeCommandSender {
+                    try await sender(command)
+                } else {
+                    try await self.bridgeClient.send(command)
+                }
+                guard self.actionSendAttempts[sessionID]?.id == attempt.id else { return }
+                self.dismissNotificationSurfaceIfPresent(for: sessionID)
             } catch {
+                // A resolution, replacement request, or newer attempt owns the
+                // card by now. An old send must not change its feedback.
+                guard self.actionSendAttempts[sessionID]?.id == attempt.id else { return }
+                self.actionSendAttempts[sessionID]?.failed = true
                 self.lastActionMessage = "Failed to send bridge command: \(error.localizedDescription)"
             }
         }

@@ -7,9 +7,13 @@ import OpenIslandCore
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true], [false, true])
-    func approvalKeepsIdentityUntilBridgeCleanup(approved: Bool, usesAction: Bool) {
+    func approvalKeepsIdentityUntilBridgeCleanup(approved: Bool, usesAction: Bool) async throws {
         let events = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let model = AppModel(
+            watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }),
+            bridgeCommandSender: { _ in throw BridgeTransportError.notConnected }
+        )
+        model.suppressFrontmostNotifications = false
         let timestamp = Date.now.addingTimeInterval(-1)
         let request = PermissionRequest(title: "Approve", summary: "Tool", affectedPath: "/tmp")
         model.state = SessionState(sessions: [AgentSession(
@@ -21,19 +25,27 @@ struct BridgeEventIntegrationTests {
         )))
         let pending = model.state.session(id: "approval-context")
 
+        let task: Task<Void, Never>?
         if usesAction {
-            model.approvePermission(for: "approval-context", action: approved ? .allowOnce : .deny)
+            task = model.approvePermission(for: "approval-context", action: approved ? .allowOnce : .deny)
         } else {
-            model.approvePermission(for: "approval-context", approved: approved)
+            task = model.approvePermission(for: "approval-context", approved: approved)
         }
-        // Sending alone must not erase identity, even without a connection.
+        let sendTask = try #require(task)
+        await sendTask.value
+        // Observe the actual catch path before checking retained identity.
         #expect(model.state.session(id: "approval-context") == pending)
+        #expect(model.actionSendError(for: "approval-context") == model.lang.t("action.sendFailed"))
+        #expect(model.lastActionMessage == "Failed to send bridge command: \(BridgeTransportError.notConnected.localizedDescription)")
+        #expect(model.notchStatus == .opened)
+        #expect(model.islandSurface == .sessionList(actionableSessionID: "approval-context"))
         #expect(events.resolutionCount == 0)
         model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(
             sessionID: "approval-context", summary: "Permission request is no longer active.",
             timestamp: .now, resolvedRequestID: request.id, resolvedRequestIssuedAt: timestamp
         )))
         #expect(model.state.session(id: "approval-context")?.actionableRequestID == nil)
+        #expect(model.actionSendError(for: "approval-context") == nil)
         #expect(events.resolutionCount == 1)
     }
 
@@ -87,8 +99,8 @@ struct BridgeEventIntegrationTests {
     }
 
     @Test
-    func answeringKeepsQuestionContextUntilBridgeResolution() {
-        let model = AppModel()
+    func answeringKeepsQuestionContextUntilBridgeResolution() async throws {
+        let model = AppModel(bridgeCommandSender: { _ in throw BridgeTransportError.requestTimedOut })
         let timestamp = Date.now
         let prompt = QuestionPrompt(title: "Choose", options: ["Yes"])
         let pending = AgentSession(
@@ -96,9 +108,12 @@ struct BridgeEventIntegrationTests {
             summary: prompt.title, updatedAt: timestamp, questionPrompt: prompt
         )
         model.state = SessionState(sessions: [pending])
-        model.answerQuestion(for: pending.id, answer: QuestionPromptResponse(answer: "Yes"))
+        let task = try #require(model.answerQuestion(for: pending.id, answer: QuestionPromptResponse(answer: "Yes")))
+        await task.value
         #expect(model.state.session(id: pending.id)?.questionPrompt == prompt)
         #expect(model.state.session(id: pending.id)?.actionableRequestAt == timestamp)
+        #expect(model.actionSendError(for: pending.id) == model.lang.t("action.sendFailed"))
+        #expect(model.lastActionMessage == "Failed to send bridge command: \(BridgeTransportError.requestTimedOut.localizedDescription)")
         model.applyTrackedEvent(.activityUpdated(SessionActivityUpdated(
             sessionID: pending.id, summary: "Answered: Yes", phase: .running,
             timestamp: timestamp.addingTimeInterval(1), resolvedRequestID: prompt.id,
@@ -106,6 +121,102 @@ struct BridgeEventIntegrationTests {
         )))
         #expect(model.state.session(id: pending.id)?.questionPrompt == nil)
         #expect(model.state.session(id: pending.id)?.phase == .running)
+        #expect(model.actionSendError(for: pending.id) == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func retryClearsErrorAndSuccessKeepsIdentity(isQuestion: Bool) async throws {
+        let sender = ControlledActionSender()
+        defer { sender.finishAll() }
+        let model = AppModel(bridgeCommandSender: { try await sender.send($0) })
+        let pending = Self.pendingSession(isQuestion: isQuestion)
+        model.state = SessionState(sessions: [pending])
+        model.notchStatus = .opened
+        model.notchOpenReason = .notification
+        model.islandSurface = .sessionList(actionableSessionID: pending.id)
+
+        let first = try #require(Self.sendAction(model, session: pending, isQuestion: isQuestion))
+        await sender.waitForSend(0)
+        try sender.finish(0, error: .notConnected)
+        await first.value
+        #expect(model.actionSendError(for: pending.id) != nil)
+        #expect(model.notchStatus == .opened)
+
+        let retry = try #require(Self.sendAction(model, session: pending, isQuestion: isQuestion))
+        #expect(model.actionSendError(for: pending.id) == nil)
+        await sender.waitForSend(1)
+        try sender.finish(1)
+        await retry.value
+        #expect(sender.commands.count == 2)
+        #expect(sender.commands.first == sender.commands.last)
+        #expect(model.actionSendError(for: pending.id) == nil)
+        #expect(model.state.session(id: pending.id) == pending)
+        #expect(model.notchStatus == .closed)
+    }
+
+    @Test
+    func disconnectedClientReportsFailureWithoutClearingApproval() async throws {
+        let model = AppModel()
+        let pending = Self.pendingSession(isQuestion: false)
+        model.state = SessionState(sessions: [pending])
+        let task = try #require(model.approvePermission(for: pending.id, approved: true))
+        await task.value
+        #expect(model.state.session(id: pending.id) == pending)
+        #expect(model.actionSendError(for: pending.id) == model.lang.t("action.sendFailed"))
+        #expect(model.lastActionMessage == "Failed to send bridge command: \(BridgeTransportError.notConnected.localizedDescription)")
+    }
+
+    @Test(arguments: ["retry", "replacement", "resolution"], [false, true])
+    func lateFailureCannotChangeNewerActionFeedback(change: String, isQuestion: Bool) async throws {
+        let sender = ControlledActionSender()
+        defer { sender.finishAll() }
+        let model = AppModel(bridgeCommandSender: { try await sender.send($0) })
+        let pending = Self.pendingSession(isQuestion: isQuestion)
+        model.state = SessionState(sessions: [pending])
+        let oldSend = try #require(Self.sendAction(model, session: pending, isQuestion: isQuestion))
+        await sender.waitForSend(0)
+
+        switch change {
+        case "retry":
+            let retry = try #require(Self.sendAction(model, session: pending, isQuestion: isQuestion))
+            await sender.waitForSend(1)
+            try sender.finish(1, error: .requestTimedOut)
+            await retry.value
+            #expect(model.actionSendError(for: pending.id) != nil)
+        case "replacement":
+            let replacement = Self.pendingSession(isQuestion: isQuestion)
+            model.state = SessionState(sessions: [replacement])
+            #expect(replacement.actionableRequestID != pending.actionableRequestID)
+        default:
+            model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(
+                sessionID: pending.id, summary: "Resolved", timestamp: .now,
+                resolvedRequestID: pending.actionableRequestID, resolvedRequestIssuedAt: pending.actionableRequestAt
+            )))
+        }
+        let expectedSession = model.state.session(id: pending.id)
+        let expectedError = model.actionSendError(for: pending.id)
+        let expectedMessage = model.lastActionMessage
+        try sender.finish(0, error: .notConnected)
+        await oldSend.value
+        #expect(model.state.session(id: pending.id) == expectedSession)
+        #expect(model.actionSendError(for: pending.id) == expectedError)
+        #expect(model.lastActionMessage == expectedMessage)
+    }
+
+    private static func pendingSession(isQuestion: Bool) -> AgentSession {
+        AgentSession(
+            id: "send-feedback", title: "Hermes", tool: .hermes,
+            phase: isQuestion ? .waitingForAnswer : .waitingForApproval,
+            summary: "Waiting", updatedAt: .now,
+            permissionRequest: isQuestion ? nil : PermissionRequest(title: "Approve", summary: "Tool", affectedPath: "/tmp"),
+            questionPrompt: isQuestion ? QuestionPrompt(title: "Choose", options: ["Yes"]) : nil
+        )
+    }
+
+    private static func sendAction(_ model: AppModel, session: AgentSession, isQuestion: Bool) -> Task<Void, Never>? {
+        isQuestion
+            ? model.answerQuestion(for: session.id, answer: QuestionPromptResponse(answer: "Yes"))
+            : model.approvePermission(for: session.id, approved: true)
     }
 
     @Test(arguments: [false, true])
@@ -167,6 +278,40 @@ struct BridgeEventIntegrationTests {
         )))
         #expect(model.state.session(id: pending.id)?.actionableRequestID == nil)
         #expect(model.state.session(id: pending.id)?.phase == .running)
+    }
+}
+
+@MainActor
+private final class ControlledActionSender {
+    private(set) var commands: [BridgeCommand] = []
+    private var pending: [Int: CheckedContinuation<Void, any Error>] = [:]
+    private var waitingForStart: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func send(_ command: BridgeCommand) async throws {
+        let index = commands.count
+        commands.append(command)
+        try await withCheckedThrowingContinuation { continuation in
+            pending[index] = continuation
+            waitingForStart.removeValue(forKey: index)?.resume()
+        }
+    }
+
+    func waitForSend(_ index: Int) async {
+        guard commands.count <= index else { return }
+        await withCheckedContinuation { waitingForStart[index] = $0 }
+    }
+
+    func finish(_ index: Int, error: BridgeTransportError? = nil) throws {
+        let pendingContinuation = pending.removeValue(forKey: index)
+        let continuation = try #require(pendingContinuation)
+        if let error { continuation.resume(throwing: error) }
+        else { continuation.resume() }
+    }
+
+    func finishAll() {
+        let remaining = pending.values
+        pending.removeAll()
+        for continuation in remaining { continuation.resume(throwing: BridgeTransportError.notConnected) }
     }
 }
 
