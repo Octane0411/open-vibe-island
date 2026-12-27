@@ -49,6 +49,17 @@ supplies the resolution baseline when an app snapshot is missing or predates
 the pending action. The server does not emit an uncorrelated cleanup event when
 it cannot identify an action to clear.
 
+Answering a question keeps its state until the bridge emits the resolution.
+This preserves the question identity in app snapshots and leaves the action
+available if sending fails. Codex app-server waiting flags preserve existing
+requests. Repeated waiting flags keep a status placeholder's identity; a changed
+waiting kind resolves and replaces it. Resumed status or a new turn can clear
+placeholders, but those signals cannot clear a hook-owned request.
+Placeholder provenance travels with the request. A fresh hook resolution can
+clear a placeholder even if the app missed the original hook request, while
+the usual lifecycle checks still reject resolutions from an earlier turn.
+Older payloads without the placeholder marker retain normal request protection.
+
 Sessions and the Codex, Claude, OpenCode, Cursor and Pi registry records persist
 separate activity and completion timestamps as numeric epoch seconds. This
 preserves subsecond ordering even when a registry uses ISO display dates. Old
@@ -65,6 +76,12 @@ while app-server completion timestamps describe delivery. A delayed rollout
 reply can update content after that completion without moving the display
 timestamp backward or repeating the completion notification. Other sources
 retain lifecycle freshness checks, as does historical replay.
+
+The Watch relay tracks completion delivery separately from the app's displayed
+phase. A local denial or app-server completion cannot suppress the first Watch
+completion. A delayed completion for the current turn may notify without
+replacing newer local state; earlier turns and dismissed sessions are excluded.
+Accepted resolution events also retire the corresponding Watch requests.
 
 Connections retain events between acceptance and their first command. Observer
 registration delivers this backlog in order before its acknowledgement; command

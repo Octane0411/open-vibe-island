@@ -25,6 +25,53 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [false, true])
+    func appServerStatusCannotPreventPendingHookDisconnectCleanup(flag: String, missedHook: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let helper = try connectRawClient(to: url)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(.processCodexHook(CodexHookPayload(
+            cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+            permissionMode: .default, sessionID: "status-disconnect", transcriptPath: nil
+        )))), to: helper)
+        let deadline = Date.now.addingTimeInterval(5)
+        while server.sessionStateSnapshotForTests().session(id: "status-disconnect")?.permissionRequest == nil,
+              Date.now < deadline { usleep(1_000) }
+        var appState = server.sessionStateSnapshotForTests()
+        let pending = try #require(appState.session(id: "status-disconnect"))
+        let requestID = try #require(pending.actionableRequestID)
+        if missedHook {
+            var beforeRequest = pending
+            beforeRequest.permissionRequest = nil
+            beforeRequest.actionableRequestAt = nil
+            beforeRequest.phase = .running
+            appState = SessionState(sessions: [beforeRequest])
+        }
+        for event in CodexAppServerStatusReducer.events(
+            threadID: pending.id, status: CodexThreadStatus(type: .active, activeFlags: [flag]),
+            session: appState.session(id: pending.id), at: .now
+        ) { appState.apply(event) }
+        #expect((appState.session(id: pending.id)?.actionableRequestID == requestID) == !missedHook)
+        #expect(appState.session(id: pending.id)?.actionableRequestIsStatusPlaceholder == missedHook)
+        server.updateStateSnapshot(appState)
+        #expect(shutdown(helper, SHUT_RDWR) == 0)
+        while server.sessionStateSnapshotForTests().session(id: pending.id)?.phase != .running,
+              Date.now < deadline { usleep(1_000) }
+        #expect(server.sessionStateSnapshotForTests().session(id: pending.id)?.actionableRequestID == nil)
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope { appState.apply(event) }
+        }
+        #expect(appState.session(id: pending.id)?.actionableRequestID == nil)
+        #expect(appState.session(id: pending.id)?.phase == .running)
+    }
+
     @Test
     func historicalQuestionReplayPreservesADismissedReceiver() throws {
         let url = BridgeSocketLocation.uniqueTestURL()

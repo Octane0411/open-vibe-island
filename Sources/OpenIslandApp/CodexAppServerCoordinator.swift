@@ -25,11 +25,9 @@ final class CodexAppServerCoordinator {
     @ObservationIgnored
     var onStatusMessage: ((String) -> Void)?
 
-    /// Returns `true` if a session with the given id is already tracked.
-    /// Used to avoid re-emitting `sessionStarted` (which rebuilds the
-    /// session and wipes richer state from hooks/rediscovery).
+    /// Current state owns hook request identities and session discovery.
     @ObservationIgnored
-    var isSessionTracked: ((String) -> Bool)?
+    var sessionLookup: ((String) -> AgentSession?)?
 
     private(set) var isConnected = false
 
@@ -99,7 +97,7 @@ final class CodexAppServerCoordinator {
                 // Skip threads already tracked — re-emitting sessionStarted
                 // rebuilds the AgentSession and would wipe richer state
                 // already accumulated from hooks or rediscovery.
-                if isSessionTracked?(thread.id) == true { continue }
+                if sessionLookup?(thread.id) != nil { continue }
                 emitSessionStarted(from: thread)
                 created += 1
             }
@@ -113,74 +111,18 @@ final class CodexAppServerCoordinator {
 
     // MARK: - Notification handling
 
-    private func handleNotification(_ notification: CodexAppServerNotification) {
+    func handleNotification(_ notification: CodexAppServerNotification) {
         switch notification {
         case .threadStarted(let thread):
             guard !thread.ephemeral else { return }
-            guard isSessionTracked?(thread.id) != true else { return }
+            guard sessionLookup?(thread.id) == nil else { return }
             emitSessionStarted(from: thread)
 
         case .threadStatusChanged(let threadId, let status):
-            switch status.type {
-            case .active:
-                if status.isWaitingOnApproval {
-                    onEvent?(.permissionRequested(
-                        PermissionRequested(
-                            sessionID: threadId,
-                            request: PermissionRequest(
-                                title: "Approval Required",
-                                summary: "Codex is waiting for approval.",
-                                affectedPath: ""
-                            ),
-                            timestamp: .now
-                        )
-                    ))
-                } else if status.isWaitingOnUserInput {
-                    onEvent?(.questionAsked(
-                        QuestionAsked(
-                            sessionID: threadId,
-                            prompt: QuestionPrompt(
-                                title: "Codex is waiting for input.",
-                                options: []
-                            ),
-                            timestamp: .now
-                        )
-                    ))
-                } else {
-                    onEvent?(.activityUpdated(
-                        SessionActivityUpdated(
-                            sessionID: threadId,
-                            summary: "Codex is working…",
-                            phase: .running,
-                            timestamp: .now
-                        )
-                    ))
-                }
-            case .idle:
-                // Idle means "between turns" in the same thread — the thread
-                // is still open.  Only `thread/closed` truly ends a session.
-                onEvent?(.activityUpdated(
-                    SessionActivityUpdated(
-                        sessionID: threadId,
-                        summary: "Idle.",
-                        phase: .completed,
-                        timestamp: .now
-                    )
-                ))
-            case .systemError:
-                // Quota limits and other hard failures can leave the thread in
-                // systemError without a turn/completed notification. Mark the
-                // turn as finished so the island does not stay stuck running.
-                onEvent?(.activityUpdated(
-                    SessionActivityUpdated(
-                        sessionID: threadId,
-                        summary: "Turn failed.",
-                        phase: .completed,
-                        timestamp: .now
-                    )
-                ))
-            case .notLoaded:
-                break
+            for event in CodexAppServerStatusReducer.events(
+                threadID: threadId, status: status, session: sessionLookup?(threadId), at: .now
+            ) {
+                onEvent?(event)
             }
 
         case .threadClosed(let threadId):
@@ -201,14 +143,9 @@ final class CodexAppServerCoordinator {
             break
 
         case .turnStarted(let threadId, _):
-            onEvent?(.activityUpdated(
-                SessionActivityUpdated(
-                    sessionID: threadId,
-                    summary: "Codex is working…",
-                    phase: .running,
-                    timestamp: .now
-                )
-            ))
+            for event in CodexAppServerStatusReducer.resumedEvents(threadID: threadId, session: sessionLookup?(threadId), at: .now) {
+                onEvent?(event)
+            }
 
         case .turnCompleted(let threadId, let turn):
             // A turn completing doesn't end the thread — the user can send

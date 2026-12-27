@@ -101,7 +101,7 @@ public struct SessionState: Equatable, Sendable {
         }
         guard let session = sessionsByID[id] else { return true }
         if let resolvedRequestID, let currentID = session.actionableRequestID,
-           currentID != resolvedRequestID {
+           currentID != resolvedRequestID, !session.actionableRequestIsStatusPlaceholder {
             guard let resolvedRequestIssuedAt, let currentIssuedAt = session.actionableRequestAt,
                   resolvedRequestIssuedAt > currentIssuedAt else { return false }
         }

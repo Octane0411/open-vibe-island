@@ -25,18 +25,39 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     // Maps requestID → (sessionID, kind) for pending requests
     private let queue = DispatchQueue(label: "app.openisland.watch.relay")
     private var pendingRequests: [String: (sessionID: String, kind: PendingRequestKind)] = [:]
+    private struct CompletionDelivery {
+        let timestamp: Date
+        let antigravityCompletedAt: Date?
+    }
+    private var completionDeliveries: [String: CompletionDelivery] = [:]
+    private let eventSink: @Sendable (WatchSSEEvent) -> Void
 
-    public init(endpoint: WatchHTTPEndpoint = WatchHTTPEndpoint()) {
+    public init(
+        endpoint: WatchHTTPEndpoint = WatchHTTPEndpoint(),
+        eventSink: (@Sendable (WatchSSEEvent) -> Void)? = nil
+    ) {
         self.endpoint = endpoint
+        self.eventSink = eventSink ?? { endpoint.pushEvent($0) }
         setupResolutionHandler()
     }
 
     // MARK: - Event Notification
 
+    /// A transcript completion can arrive after a receipt-timed app-server
+    /// completion. It may still be this turn's first Watch notification even
+    /// though it must not replace the newer local state.
+    public func notifyLateCompletion(_ payload: SessionCompleted, session: AgentSession?) {
+        guard let session, session.phase == .completed, !session.isSessionEnded,
+              session.actionableRequestID == nil,
+              let activityAt = session.lastActivityAt,
+              payload.timestamp >= activityAt else { return }
+        notifyEvent(.sessionCompleted(payload), session: session)
+    }
+
     /// Called by AppModel after applying a tracked event. Filters for events that should
     /// be pushed to the Watch and constructs the appropriate SSE event.
     public func notifyEvent(_ event: AgentEvent, session: AgentSession?) {
-        switch event {
+        switch event.originalEvent {
         case let .permissionRequested(payload):
             guard let session else { return }
             let requestID = payload.request.id.uuidString
@@ -52,7 +73,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 secondaryAction: payload.request.secondaryActionTitle,
                 requestID: requestID
             ))
-            endpoint.pushEvent(sseEvent)
+            eventSink(sseEvent)
             Self.logger.info("Pushed permissionRequested for session \(payload.sessionID)")
 
         case let .questionAsked(payload):
@@ -67,39 +88,42 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 options: payload.prompt.options,
                 requestID: requestID
             ))
-            endpoint.pushEvent(sseEvent)
+            eventSink(sseEvent)
             Self.logger.info("Pushed questionAsked for session \(payload.sessionID)")
 
         case let .sessionCompleted(payload):
             guard let session else { return }
+            resolvePendingRequests(sessionID: payload.sessionID)
+            // A locally completed phase does not mean a completion was sent
+            // to the Watch. Deduplicate using this relay's delivery history.
+            let shouldDeliver = queue.sync {
+                let turnCompletion = payload.antigravityMetadata?.turn?.completedAt
+                if let previous = completionDeliveries[payload.sessionID] {
+                    guard payload.timestamp > previous.timestamp else { return false }
+                    let hasNewActivity = (session.lastActivityAt ?? .distantPast) > previous.timestamp
+                    let hasNewAntigravityTurn = session.tool == .antigravity
+                        && (turnCompletion ?? .distantPast) > (previous.antigravityCompletedAt ?? .distantPast)
+                    guard hasNewActivity || hasNewAntigravityTurn else { return false }
+                }
+                completionDeliveries[payload.sessionID] = CompletionDelivery(
+                    timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion
+                )
+                return true
+            }
+            guard shouldDeliver else { return }
             let sseEvent = WatchSSEEvent.sessionCompleted(WatchCompletionEvent(
                 sessionID: payload.sessionID,
                 agentTool: session.tool.displayName,
                 summary: payload.summary
             ))
-            endpoint.pushEvent(sseEvent)
+            eventSink(sseEvent)
             Self.logger.info("Pushed sessionCompleted for session \(payload.sessionID)")
 
         case let .actionableStateResolved(payload):
-            // Find and remove ALL pending requests for this session, notifying
-            // iPhone for each one. A single session can have multiple pending
-            // entries when subagents fan out permission/question prompts in
-            // parallel; the previous one-at-a-time removal silently leaked
-            // every entry past the first and left the watch UI showing stale
-            // pending requests.
-            let requestIDs = removeAllPendingRequests(forSession: payload.sessionID)
-            if requestIDs.isEmpty {
-                Self.logger.debug("No pending request found for resolved session \(payload.sessionID)")
-            } else {
-                for requestID in requestIDs {
-                    let resolvedEvent = WatchSSEEvent.actionableStateResolved(WatchResolvedEvent(
-                        requestID: requestID,
-                        sessionID: payload.sessionID
-                    ))
-                    endpoint.pushEvent(resolvedEvent)
-                }
-                Self.logger.info("Pushed actionableStateResolved for \(requestIDs.count) request(s) on session \(payload.sessionID)")
-            }
+            resolvePendingRequests(sessionID: payload.sessionID)
+
+        case let .activityUpdated(payload) where payload.resolvedRequestID != nil:
+            resolvePendingRequests(sessionID: payload.sessionID)
 
         default:
             break
@@ -117,6 +141,14 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     }
 
     // MARK: - Private
+
+    private func resolvePendingRequests(sessionID: String) {
+        for requestID in removeAllPendingRequests(forSession: sessionID) {
+            eventSink(.actionableStateResolved(WatchResolvedEvent(
+                requestID: requestID, sessionID: sessionID
+            )))
+        }
+    }
 
     private func trackPendingRequest(requestID: String, sessionID: String, kind: PendingRequestKind) {
         queue.sync {

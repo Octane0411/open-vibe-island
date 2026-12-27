@@ -659,7 +659,8 @@ final class AppModel {
         },
         isNotificationSessionAlreadyFrontmost: @escaping @Sendable (AgentSession) async -> Bool = { session in
             await ForegroundTerminalSessionProbe().matches(session: session)
-        }
+        },
+        watchRelay: WatchNotificationRelay? = nil
     ) {
         self.terminalJumpAction = terminalJumpAction
         self.isNotificationSessionAlreadyFrontmost = isNotificationSessionAlreadyFrontmost
@@ -691,7 +692,10 @@ final class AppModel {
         notchAppearancePreferences = Self.loadAppearancePreferences(for: .notch)
         topBarAppearancePreferences = Self.loadAppearancePreferences(for: .topBar)
         watchNotificationEnabled = UserDefaults.standard.bool(forKey: Self.watchNotificationEnabledKey)
-        if watchNotificationEnabled {
+        if let watchRelay {
+            self.watchRelay = watchRelay
+            setupWatchRelayCallbacks(watchRelay)
+        } else if watchNotificationEnabled {
             startWatchRelay()
         }
 
@@ -749,8 +753,8 @@ final class AppModel {
         codexAppServer.onStatusMessage = { [weak self] message in
             self?.lastActionMessage = message
         }
-        codexAppServer.isSessionTracked = { [weak self] id in
-            self?.state.session(id: id) != nil
+        codexAppServer.sessionLookup = { [weak self] id in
+            self?.state.session(id: id)
         }
 
         monitoring.syntheticClaudeSessionPrefix = Self.syntheticClaudeSessionPrefix
@@ -1520,9 +1524,8 @@ final class AppModel {
         }
 
         dismissNotificationSurfaceIfPresent(for: sessionID)
-        state.answerQuestion(sessionID: session.id, response: answer)
-        synchronizeSelection()
-        refreshOverlayPlacementIfVisible()
+        // The bridge needs the question identity to publish its resolution.
+        // Keep it until that event arrives, including when sending fails.
 
         send(
             .answerQuestion(sessionID: session.id, response: answer),
@@ -1578,7 +1581,12 @@ final class AppModel {
         updateLastActionMessage: Bool = true,
         ingress: TrackedEventIngress = .bridge
     ) {
-        guard state.accepts(event) else { return }
+        guard state.accepts(event) else {
+            if case let .sessionCompleted(payload) = event.originalEvent {
+                watchRelay?.notifyLateCompletion(payload, session: state.session(id: payload.sessionID))
+            }
+            return
+        }
         let deliveredEvent = event
         let event = event.originalEvent
         if case .sessionHeartbeat = event {
@@ -1627,7 +1635,7 @@ final class AppModel {
         discovery.scheduleAntigravitySessionPersistence()
 
         // Push relevant events to the Watch/iPhone via the relay
-        if let relay = watchRelay, !wasAlreadyCompleted {
+        if let relay = watchRelay {
             let eventSessionID: String? = {
                 switch event {
                 case .replayed: return nil // Already unwrapped above.

@@ -222,6 +222,8 @@ public struct PermissionRequest: Equatable, Identifiable, Codable, Sendable {
     public var toolUseID: String?
     public var suggestedUpdates: [ClaudePermissionUpdate]
     public var requiresTerminalApproval: Bool
+    /// A waiting-status hint has no authoritative hook request identity.
+    public var isStatusPlaceholder: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -233,7 +235,8 @@ public struct PermissionRequest: Equatable, Identifiable, Codable, Sendable {
         toolName: String? = nil,
         toolUseID: String? = nil,
         suggestedUpdates: [ClaudePermissionUpdate] = [],
-        requiresTerminalApproval: Bool = false
+        requiresTerminalApproval: Bool = false,
+        isStatusPlaceholder: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -245,6 +248,7 @@ public struct PermissionRequest: Equatable, Identifiable, Codable, Sendable {
         self.toolUseID = toolUseID
         self.suggestedUpdates = suggestedUpdates
         self.requiresTerminalApproval = requiresTerminalApproval
+        self.isStatusPlaceholder = isStatusPlaceholder
     }
 }
 
@@ -293,17 +297,20 @@ public struct QuestionPrompt: Equatable, Identifiable, Codable, Sendable {
     public var title: String
     public var options: [String]
     public var questions: [QuestionPromptItem]
+    public var isStatusPlaceholder: Bool?
 
     public init(
         id: UUID = UUID(),
         title: String,
         options: [String],
-        questions: [QuestionPromptItem] = []
+        questions: [QuestionPromptItem] = [],
+        isStatusPlaceholder: Bool? = nil
     ) {
         self.id = id
         self.title = title
         self.options = options
         self.questions = questions
+        self.isStatusPlaceholder = isStatusPlaceholder
     }
 
     public init(
@@ -610,6 +617,10 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
 public extension AgentSession {
     var actionableRequestID: UUID? {
         permissionRequest?.id ?? questionPrompt?.id
+    }
+
+    var actionableRequestIsStatusPlaceholder: Bool {
+        permissionRequest?.isStatusPlaceholder == true || questionPrompt?.isStatusPlaceholder == true
     }
 
     var isDemoSession: Bool {

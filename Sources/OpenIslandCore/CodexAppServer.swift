@@ -79,6 +79,67 @@ public enum CodexAppServerNotification: Sendable {
     case unknown(method: String)
 }
 
+/// Waiting flags describe status, not a new hook request. Preserve an existing
+/// action and only resolve requests explicitly marked as status placeholders.
+public enum CodexAppServerStatusReducer {
+    public static func events(
+        threadID: String, status: CodexThreadStatus, session: AgentSession?, at timestamp: Date
+    ) -> [AgentEvent] {
+        switch status.type {
+        case .active where status.isWaitingOnApproval || status.isWaitingOnUserInput:
+            var events: [AgentEvent] = []
+            if let currentID = session?.actionableRequestID {
+                guard session?.actionableRequestIsStatusPlaceholder == true else { return [] }
+                let sameKind = status.isWaitingOnApproval
+                    ? session?.permissionRequest != nil : session?.questionPrompt != nil
+                guard !sameKind else { return [] }
+                events.append(.actionableStateResolved(ActionableStateResolved(
+                    sessionID: threadID, summary: "Codex waiting status changed.", timestamp: timestamp,
+                    resolvedRequestID: currentID, resolvedRequestIssuedAt: session?.actionableRequestAt
+                )))
+            }
+            let id = UUID()
+            if status.isWaitingOnApproval {
+                return events + [.permissionRequested(PermissionRequested(
+                    sessionID: threadID,
+                    request: PermissionRequest(id: id, title: "Approval Required",
+                                               summary: "Codex is waiting for approval.", affectedPath: "",
+                                               isStatusPlaceholder: true),
+                    timestamp: timestamp
+                ))]
+            }
+            return events + [.questionAsked(QuestionAsked(
+                sessionID: threadID,
+                prompt: QuestionPrompt(id: id, title: "Codex is waiting for input.", options: [], isStatusPlaceholder: true),
+                timestamp: timestamp
+            ))]
+        case .active:
+            return resumedEvents(threadID: threadID, session: session, at: timestamp)
+        case .idle, .systemError:
+            return [.activityUpdated(SessionActivityUpdated(
+                sessionID: threadID, summary: status.type == .idle ? "Idle." : "Turn failed.",
+                phase: .completed, timestamp: timestamp
+            ))]
+        case .notLoaded:
+            return []
+        }
+    }
+
+    public static func resumedEvents(threadID: String, session: AgentSession?, at timestamp: Date) -> [AgentEvent] {
+        var events: [AgentEvent] = []
+        if session?.actionableRequestIsStatusPlaceholder == true, let id = session?.actionableRequestID {
+            events.append(.actionableStateResolved(ActionableStateResolved(
+                sessionID: threadID, summary: "Codex resumed work.", timestamp: timestamp,
+                resolvedRequestID: id, resolvedRequestIssuedAt: session?.actionableRequestAt
+            )))
+        }
+        events.append(.activityUpdated(SessionActivityUpdated(
+            sessionID: threadID, summary: "Codex is working…", phase: .running, timestamp: timestamp
+        )))
+        return events
+    }
+}
+
 // MARK: - JSON-RPC transport
 
 /// A lightweight JSON-RPC client that communicates with Codex app-server
