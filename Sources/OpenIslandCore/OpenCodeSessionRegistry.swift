@@ -8,6 +8,7 @@ public struct OpenCodeTrackedSessionRecord: Equatable, Codable, Sendable {
     public var summary: String
     public var phase: SessionPhase
     public var updatedAt: Date
+    public var lifecycleClock: SessionLifecycleClock? = nil
     public var jumpTarget: JumpTarget?
     public var openCodeMetadata: OpenCodeSessionMetadata?
 
@@ -45,10 +46,11 @@ public struct OpenCodeTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: session.jumpTarget,
             openCodeMetadata: session.openCodeMetadata
         )
+        lifecycleClock = SessionLifecycleClock(session: session)
     }
 
     public var session: AgentSession {
-        AgentSession(
+        var session = AgentSession(
             id: sessionID,
             title: title,
             tool: .openCode,
@@ -60,6 +62,8 @@ public struct OpenCodeTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: jumpTarget,
             openCodeMetadata: openCodeMetadata
         )
+        lifecycleClock?.restore(into: &session)
+        return session
     }
 
     public var restorableSession: AgentSession {
@@ -76,6 +80,7 @@ public struct OpenCodeTrackedSessionRecord: Equatable, Codable, Sendable {
         case summary
         case phase
         case updatedAt
+        case lifecycleClock
         case jumpTarget
         case openCodeMetadata
     }
@@ -89,6 +94,7 @@ public struct OpenCodeTrackedSessionRecord: Equatable, Codable, Sendable {
         summary = try container.decode(String.self, forKey: .summary)
         phase = try container.decode(SessionPhase.self, forKey: .phase)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lifecycleClock = try container.decodeIfPresent(SessionLifecycleClock.self, forKey: .lifecycleClock)
         jumpTarget = try container.decodeIfPresent(JumpTarget.self, forKey: .jumpTarget)
         openCodeMetadata = try container.decodeIfPresent(OpenCodeSessionMetadata.self, forKey: .openCodeMetadata)
     }
@@ -102,6 +108,7 @@ public struct OpenCodeTrackedSessionRecord: Equatable, Codable, Sendable {
         try container.encode(summary, forKey: .summary)
         try container.encode(phase, forKey: .phase)
         try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encodeIfPresent(lifecycleClock, forKey: .lifecycleClock)
         try container.encodeIfPresent(jumpTarget, forKey: .jumpTarget)
         try container.encodeIfPresent(openCodeMetadata, forKey: .openCodeMetadata)
     }

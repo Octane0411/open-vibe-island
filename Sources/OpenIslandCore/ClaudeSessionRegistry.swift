@@ -8,6 +8,7 @@ public struct ClaudeTrackedSessionRecord: Equatable, Codable, Sendable {
     public var summary: String
     public var phase: SessionPhase
     public var updatedAt: Date
+    public var lifecycleClock: SessionLifecycleClock? = nil
     public var firstSeenAt: Date?
     public var jumpTarget: JumpTarget?
     public var claudeMetadata: ClaudeSessionMetadata?
@@ -49,10 +50,11 @@ public struct ClaudeTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: session.jumpTarget,
             claudeMetadata: session.claudeMetadata
         )
+        lifecycleClock = SessionLifecycleClock(session: session)
     }
 
     public var session: AgentSession {
-        AgentSession(
+        var session = AgentSession(
             id: sessionID,
             title: title,
             tool: .claudeCode,
@@ -65,6 +67,8 @@ public struct ClaudeTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: jumpTarget,
             claudeMetadata: claudeMetadata
         )
+        lifecycleClock?.restore(into: &session)
+        return session
     }
 
     public var restorableSession: AgentSession {
@@ -81,6 +85,7 @@ public struct ClaudeTrackedSessionRecord: Equatable, Codable, Sendable {
         case summary
         case phase
         case updatedAt
+        case lifecycleClock
         case firstSeenAt
         case jumpTarget
         case claudeMetadata
@@ -95,6 +100,7 @@ public struct ClaudeTrackedSessionRecord: Equatable, Codable, Sendable {
         summary = try container.decode(String.self, forKey: .summary)
         phase = try container.decode(SessionPhase.self, forKey: .phase)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lifecycleClock = try container.decodeIfPresent(SessionLifecycleClock.self, forKey: .lifecycleClock)
         firstSeenAt = try container.decodeIfPresent(Date.self, forKey: .firstSeenAt)
         jumpTarget = try container.decodeIfPresent(JumpTarget.self, forKey: .jumpTarget)
         claudeMetadata = try container.decodeIfPresent(ClaudeSessionMetadata.self, forKey: .claudeMetadata)
@@ -109,6 +115,7 @@ public struct ClaudeTrackedSessionRecord: Equatable, Codable, Sendable {
         try container.encode(summary, forKey: .summary)
         try container.encode(phase, forKey: .phase)
         try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encodeIfPresent(lifecycleClock, forKey: .lifecycleClock)
         try container.encodeIfPresent(firstSeenAt, forKey: .firstSeenAt)
         try container.encodeIfPresent(jumpTarget, forKey: .jumpTarget)
         try container.encodeIfPresent(claudeMetadata, forKey: .claudeMetadata)

@@ -3930,31 +3930,45 @@ public final class BridgeServer: @unchecked Sendable {
     ) {
         guard let requestID = requestID ?? session?.actionableRequestID
             ?? localState.session(id: sessionID)?.actionableRequestID else { return }
+        let requestContext = session ?? localState.session(id: sessionID)
+        let issuedAt = requestContext?.actionableRequestID == requestID ? requestContext?.actionableRequestAt : nil
         let timestamp = Date.now
         if phase == .completed {
             emit(.sessionCompleted(SessionCompleted(
                 sessionID: sessionID, summary: summary, timestamp: timestamp,
-                resolvedRequestID: requestID
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt
             )), fallback: session)
         } else {
             emit(.activityUpdated(SessionActivityUpdated(
                 sessionID: sessionID, summary: summary, phase: phase, timestamp: timestamp,
-                resolvedRequestID: requestID
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt
             )), fallback: session)
         }
     }
 
     private func emit(_ event: AgentEvent, fallback: AgentSession? = nil) {
         let current = localState.session(id: registrationSessionID(event))
-        let baseline = current ?? fallback
+        var baseline = current ?? fallback
+        // An app snapshot can predate the pending hook. Prefer the saved action
+        // in that case, while still incorporating discovery's context repairs.
+        if let current, let fallback, let issuedAt = fallback.actionableRequestAt,
+           issuedAt > max(current.lastActivityAt ?? .distantPast, current.lastCompletionAt ?? .distantPast) {
+            baseline = replayContext(fallback)
+        }
         var event = event
-        if case var .actionableStateResolved(payload) = event, payload.resolvedRequestID == nil {
-            guard let requestID = baseline?.actionableRequestID else { return }
-            payload.resolvedRequestID = requestID
+        if case var .actionableStateResolved(payload) = event {
+            if payload.resolvedRequestID == nil {
+                guard let requestID = baseline?.actionableRequestID else { return }
+                payload.resolvedRequestID = requestID
+            }
+            let requestContext = fallback ?? baseline
+            if requestContext?.actionableRequestID == payload.resolvedRequestID {
+                payload.resolvedRequestIssuedAt = requestContext?.actionableRequestAt
+            }
             event = .actionableStateResolved(payload)
         }
-        if current == nil, let fallback {
-            localState.apply(.sessionContextRestored(SessionContextRestored(session: fallback)))
+        if let baseline, baseline != current {
+            localState.apply(.sessionContextRestored(SessionContextRestored(session: baseline)))
         }
         localState.apply(event)
         broadcast([.event(event)], baseline: baseline)
@@ -3975,6 +3989,7 @@ public final class BridgeServer: @unchecked Sendable {
 
     private func registrationSessionID(_ event: AgentEvent) -> String {
         switch event {
+        case let .replayed(event): return registrationSessionID(event)
         case let .sessionContextRestored(payload): return payload.session.id
         case let .sessionStarted(payload): return payload.sessionID
         case let .activityUpdated(payload): return payload.sessionID
@@ -4125,7 +4140,7 @@ public final class BridgeServer: @unchecked Sendable {
                 event = .hermesSessionMetadataUpdated(payload)
             default: break
             }
-            send(.event(event), to: clientID)
+            send(.event(.replayed(event)), to: clientID)
         }
         return initialized
     }
@@ -4229,7 +4244,7 @@ public final class BridgeServer: @unchecked Sendable {
     private func broadcast(_ envelopes: [BridgeEnvelope], baseline: AgentSession?) {
         for envelope in envelopes {
             guard case let .event(event) = envelope,
-                  let data = try? BridgeCodec.encodeLine(envelope) else { continue }
+                  let data = try? BridgeCodec.encodeLine(.event(.replayed(event))) else { continue }
             for id in Array(clients.keys) {
                 guard let client = clients[id], client.awaitingRegistration else { continue }
                 let sessionID = registrationSessionID(event)
@@ -4240,7 +4255,7 @@ public final class BridgeServer: @unchecked Sendable {
                     }
                 let savedBaseline = needsBaseline ? baseline : nil
                 let baselineBytes = savedBaseline.flatMap {
-                    try? JSONEncoder().encode(SessionContextRestored(session: $0)).count
+                    try? BridgeCodec.encodeLine(.event(.sessionContextRestored(SessionContextRestored(session: $0)))).count
                 } ?? 0
                 guard data.count + baselineBytes <= 8 * 1_024 * 1_024 - client.registrationBytes else {
                     removeClient(id)

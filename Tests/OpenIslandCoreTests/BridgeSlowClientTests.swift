@@ -25,9 +25,52 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test
+    func historicalQuestionReplayPreservesADismissedReceiver() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let helper = BridgeCommandClient(socketURL: url)
+        _ = try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .onSessionStart, sessionID: "history", cwd: "/tmp"
+        )))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let prompt = QuestionPrompt(title: "Old question", options: ["Yes"])
+        _ = try helper.send(.requestQuestion(sessionID: "history", prompt: prompt))
+        _ = try helper.send(.answerQuestion(sessionID: "history", response: QuestionPromptResponse(answer: "Yes")))
+        let session = try #require(server.sessionStateSnapshotForTests().session(id: "history"))
+        var dismissed = SessionState(sessions: [session])
+        dismissed.dismissSession(id: session.id)
+        let beforeReplay = dismissed
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let replay = try readThroughResponse(from: observer)
+        #expect(replay.contains { envelope in
+            if case .event(.replayed(.questionAsked)) = envelope { return true }
+            return false
+        })
+        var empty = SessionState()
+        for envelope in replay {
+            if case let .event(event) = envelope {
+                dismissed.apply(event)
+                empty.apply(event)
+            }
+        }
+        #expect(dismissed == beforeReplay)
+        #expect(empty.session(id: session.id)?.phase == .running)
+        #expect(empty.session(id: session.id)?.questionPrompt == nil)
+    }
 
     @Test(arguments: [AgentTool.codex, .claudeCode, .openCode], ["allow", "deny", "disconnect"])
     func permissionResolutionReplaysForExistingReceiver(tool: AgentTool, outcome: String) throws {
+        for hasStaleAction in [false, true] {
+            try verifyPermissionResolution(tool: tool, outcome: outcome, hasStaleAction: hasStaleAction)
+        }
+    }
+
+    private func verifyPermissionResolution(tool: AgentTool, outcome: String, hasStaleAction: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
         let server = BridgeServer(socketURL: url)
         try server.start()
@@ -58,6 +101,16 @@ struct BridgeSlowClientTests {
               Date.now < deadline { usleep(1_000) }
         let pending = try #require(server.sessionStateSnapshotForTests().session(id: id))
         let requestID = try #require(pending.permissionRequest?.id)
+        var stale = pending
+        stale.permissionRequest?.id = UUID()
+        stale.updatedAt = pending.updatedAt.addingTimeInterval(-10)
+        stale.lastActivityAt = stale.updatedAt
+        stale.actionableRequestAt = stale.updatedAt
+        var newer = pending
+        newer.permissionRequest?.id = UUID()
+        newer.updatedAt = pending.updatedAt.addingTimeInterval(60)
+        newer.lastActivityAt = newer.updatedAt
+        newer.actionableRequestAt = newer.updatedAt
         let observer = try connectRawClient(to: url)
         defer { close(observer) }
         _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
@@ -66,7 +119,7 @@ struct BridgeSlowClientTests {
         // A misrouted answer must not consume a pending permission.
         #expect(try client.send(.answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Wrong command"))) == .acknowledged)
         #expect(server.sessionStateSnapshotForTests().session(id: id)?.permissionRequest?.id == requestID)
-        server.updateStateSnapshot(SessionState())
+        server.updateStateSnapshot(SessionState(sessions: hasStaleAction ? [stale] : []))
         if outcome == "disconnect" {
             #expect(shutdown(helper, SHUT_RDWR) == 0)
             while server.sessionStateSnapshotForTests().session(id: id)?.phase != .running,
@@ -80,27 +133,30 @@ struct BridgeSlowClientTests {
         #expect(server.sessionStateSnapshotForTests().session(id: id)?.permissionRequest == nil)
         try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
         let replay = try readThroughResponse(from: observer)
-        var state = SessionState(sessions: [pending])
         var resolvedIDs: [UUID] = []
         for envelope in replay {
             guard case let .event(event) = envelope else { continue }
-            switch event {
+            switch event.originalEvent {
             case let .activityUpdated(p): if let id = p.resolvedRequestID { resolvedIDs.append(id) }
             case let .sessionCompleted(p): if let id = p.resolvedRequestID { resolvedIDs.append(id) }
             case let .actionableStateResolved(p): if let id = p.resolvedRequestID { resolvedIDs.append(id) }
             default: break
             }
-            state.apply(event)
         }
         #expect(resolvedIDs == [requestID])
-        #expect(state.session(id: id)?.permissionRequest == nil)
-        #expect(state.session(id: id)?.phase == (outcome == "deny" ? .completed : .running))
-        var emptyReceiver = SessionState()
-        for envelope in replay {
-            if case let .event(event) = envelope { emptyReceiver.apply(event) }
+        for initial in [[], [stale], [pending], [newer]] {
+            var receiver = SessionState(sessions: initial)
+            for envelope in replay {
+                if case let .event(event) = envelope { receiver.apply(event) }
+            }
+            if initial == [newer] {
+                #expect(receiver.session(id: id)?.permissionRequest == newer.permissionRequest)
+                #expect(receiver.session(id: id)?.phase == .waitingForApproval)
+            } else {
+                #expect(receiver.session(id: id)?.actionableRequestID == nil)
+                #expect(receiver.session(id: id)?.phase == (outcome == "deny" ? .completed : .running))
+            }
         }
-        #expect(emptyReceiver.session(id: id)?.phase == state.session(id: id)?.phase)
-        #expect(emptyReceiver.session(id: id)?.actionableRequestID == nil)
     }
 
     @Test(arguments: [false, true])
@@ -285,7 +341,7 @@ struct BridgeSlowClientTests {
             for _ in 0..<2 {
                 for envelope in replay {
                     if case let .event(event) = envelope {
-                        if case let .sessionCompleted(payload) = event, state.isNewCompletion(payload) {
+                        if case let .sessionCompleted(payload) = event.originalEvent, state.isNewCompletion(payload) {
                             notifications += 1
                         }
                         state.apply(event)
@@ -390,9 +446,9 @@ struct BridgeSlowClientTests {
         var sawMetadata = false
         for envelope in replay {
             guard case let .event(event) = envelope else { continue }
-            if case .hermesSessionMetadataUpdated = event { sawMetadata = true }
-            if case .permissionRequested = event { permissions += 1 }
-            if case .sessionCompleted = event {
+            if case .hermesSessionMetadataUpdated = event.originalEvent { sawMetadata = true }
+            if case .permissionRequested = event.originalEvent { permissions += 1 }
+            if case .sessionCompleted = event.originalEvent {
                 #expect(sawMetadata)
                 #expect(recovered.session(id: "missed-hermes")?.phase != .completed)
                 completions += 1
@@ -669,7 +725,7 @@ struct BridgeSlowClientTests {
             if case .questionAsked = $0 { return true }
             return false
         }.count == 1)
-        #expect(events.contains { if case .sessionCompleted = $0 { return true }; return false })
+        #expect(events.contains { if case .sessionCompleted = $0.originalEvent { return true }; return false })
         for event in events { recovered.apply(event) }
         let session = try #require(recovered.session(id: sessionID))
         #expect(session.phase == phase)
@@ -703,7 +759,16 @@ struct BridgeSlowClientTests {
             if case .hello = $0 { return true }
             return false
         }
-        server.updateStateSnapshot(SessionState(sessions: [expected]))
+        var superseded = expected
+        superseded.updatedAt = expected.updatedAt.addingTimeInterval(-10)
+        superseded.lastActivityAt = superseded.updatedAt
+        superseded.actionableRequestAt = superseded.updatedAt
+        superseded.phase = isQuestion ? .waitingForApproval : .waitingForAnswer
+        superseded.permissionRequest = isQuestion ? PermissionRequest(
+            title: "Superseded", summary: "Old permission", affectedPath: "/tmp"
+        ) : nil
+        superseded.questionPrompt = isQuestion ? nil : QuestionPrompt(title: "Old question", options: ["Yes"])
+        server.updateStateSnapshot(SessionState(sessions: [superseded]))
         #expect(try BridgeCommandClient(socketURL: socketURL).send(resolution, timeout: 5) == .acknowledged)
         let reply = try readThroughResponse(from: helper)
         #expect(reply.count == 2)
@@ -726,7 +791,7 @@ struct BridgeSlowClientTests {
         // if the app has not yet pushed its updated session snapshot.
         try writeAll(registration, to: baselineObserver)
         let baselineReplay = try readThroughResponse(from: baselineObserver)
-        for initialSessions in [[], [expected]] {
+        for initialSessions in [[], [expected], [superseded]] {
             var baselineRecovery = SessionState(sessions: initialSessions)
             for envelope in baselineReplay {
                 if case let .event(event) = envelope { baselineRecovery.apply(event) }

@@ -1579,12 +1579,14 @@ final class AppModel {
         ingress: TrackedEventIngress = .bridge
     ) {
         guard state.accepts(event) else { return }
+        let deliveredEvent = event
+        let event = event.originalEvent
         if case .sessionHeartbeat = event {
-            state.apply(event)
+            state.apply(deliveredEvent)
             return
         }
         if case .sessionContextRestored = event {
-            state.apply(event)
+            state.apply(deliveredEvent)
             reconcileIslandSurfaceAfterStateChange()
             synchronizeSelection()
             return
@@ -1608,7 +1610,7 @@ final class AppModel {
             return
         }
 
-        state.apply(event)
+        state.apply(deliveredEvent)
         reconcileIslandSurfaceAfterStateChange()
         if ingress == .bridge {
             monitoring.markSessionAttached(for: event)
@@ -1628,6 +1630,7 @@ final class AppModel {
         if let relay = watchRelay, !wasAlreadyCompleted {
             let eventSessionID: String? = {
                 switch event {
+                case .replayed: return nil // Already unwrapped above.
                 case let .sessionContextRestored(p): return p.session.id
                 case let .sessionStarted(p): return p.sessionID
                 case let .activityUpdated(p): return p.sessionID
@@ -1895,6 +1898,8 @@ final class AppModel {
 
     private func describe(_ event: AgentEvent) -> String {
         switch event {
+        case let .replayed(event):
+            return describe(event)
         case let .sessionContextRestored(payload):
             return "Session context restored: \(payload.session.title)"
         case let .sessionStarted(payload):

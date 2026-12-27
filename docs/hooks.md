@@ -4,17 +4,16 @@ OpenIsland receives lifecycle events from managed hook CLIs and runtime extensio
 
 ## Architecture
 
-```text
-Managed hook agent                     Pi / Oh My Pi
-  │ stdin: JSON payload                  │ runtime ExtensionAPI events
-  ▼                                      ▼
-OpenIslandHooks CLI                   open-island.ts
-  │                                      │
-  └──────────── Unix socket ──────────────┘
-                         │
-                         ▼
-              BridgeServer → AppModel → UI
-
+```mermaid
+flowchart LR
+    Agent[Managed hook agent] -->|stdin JSON| Hooks[OpenIslandHooks CLI]
+    Pi[Pi / Oh My Pi] --> Extension[open-island.ts]
+    Hooks -->|Unix socket| Bridge[BridgeServer]
+    Extension -->|Unix socket| Bridge
+    Bridge -->|live events and current pending requests| Model[AppModel]
+    Bridge -->|historical events wrapped as replayed| Model
+    Model --> State[SessionState]
+    Model --> UI
 ```
 Blocking hook sources receive a `BridgeResponse` through `OpenIslandHooks` stdout. Pi-family extension events do not block the agent.
 
@@ -40,22 +39,32 @@ an event without a baseline cannot suppress a later baseline or pending fallback
 The app and its in-process bridge share this event schema. Command helpers keep
 their existing request/response protocol.
 
-Resolution events carry the UUID of the permission or question they finish.
-Approvals and answers clear that matching action; denials complete it. Cleanup
-after helper disconnect or terminal-side handling uses the same correlation.
-A resolution for a different current action is ignored before state changes or
-notification side effects. Pending hook context also supplies the resolution
-baseline when an app snapshot has removed the session. The server does not emit
-an uncorrelated cleanup event when it cannot identify an action to clear.
+Resolution events carry the UUID and issue time of the permission or question
+they finish. Approvals and answers clear that action; denials complete it.
+Cleanup after helper disconnect or terminal-side handling uses the same
+correlation. A receiver holding a superseded older action also advances, while
+a different newer action is protected. Request issue times remain separate from
+activity clocks, which context restoration can advance. Pending hook context
+supplies the resolution baseline when an app snapshot is missing or predates
+the pending action. The server does not emit an uncorrelated cleanup event when
+it cannot identify an action to clear.
 
-Sessions persist separate activity and completion timestamps as numeric epoch
-seconds, preserving subsecond ordering even when a registry uses ISO display
-dates. Metadata updates do not advance these lifecycle clocks. Restoration can advance the known
+Sessions and the Codex, Claude, OpenCode, Cursor and Pi registry records persist
+separate activity and completion timestamps as numeric epoch seconds. This
+preserves subsecond ordering even when a registry uses ISO display dates. Old
+records without lifecycle clocks still decode using their display timestamp.
+Metadata updates do not advance these lifecycle clocks. Restoration can advance the known
 activity time without replacing the displayed phase, allowing a missed turn's
 completion to notify an app that still displays the previous completed turn.
-Duplicate completions do not repeat island or Watch notifications. Lifecycle,
-metadata and target events older than the observed activity or completion are ignored; current
-pending requests remain authoritative during registration catch-up.
+Duplicate completions do not repeat island or Watch notifications. Historical
+events are explicitly wrapped as `replayed`; their requests, metadata and jump
+targets cannot replace newer lifecycle state. Current pending requests are sent
+unwrapped and remain authoritative during registration catch-up. Codex rollout
+metadata is explicitly source-tagged: its timestamps come from the transcript,
+while app-server completion timestamps describe delivery. A delayed rollout
+reply can update content after that completion without moving the display
+timestamp backward or repeating the completion notification. Other sources
+retain lifecycle freshness checks, as does historical replay.
 
 Connections retain events between acceptance and their first command. Observer
 registration delivers this backlog in order before its acknowledgement; command

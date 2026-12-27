@@ -53,29 +53,59 @@ public struct SessionState: Equatable, Sendable {
         return sessionsByID[id]
     }
 
-    /// Reject stale lifecycle changes before either state or UI side effects.
+    /// Replay uses lifecycle freshness. Live metadata can arrive from a slower
+    /// source (for example Codex rollouts) after the corresponding completion.
     public func accepts(_ event: AgentEvent) -> Bool {
         let id: String
         let timestamp: Date
         let resolvedRequestID: UUID?
-        switch event {
+        var resolvedRequestIssuedAt: Date?
+        var isHistoricalRequest = false
+        switch event.originalEvent {
         case let .sessionStarted(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .activityUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
-        case let .sessionCompleted(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
-        case let .actionableStateResolved(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
-        case let .jumpTargetUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .sessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .claudeSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .geminiSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .openCodeSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .cursorSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .piSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
-        case let .hermesSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .activityUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
+            resolvedRequestIssuedAt = p.resolvedRequestIssuedAt
+        case let .sessionCompleted(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
+            resolvedRequestIssuedAt = p.resolvedRequestIssuedAt
+        case let .actionableStateResolved(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
+            resolvedRequestIssuedAt = p.resolvedRequestIssuedAt
+        case let .permissionRequested(p):
+            guard event.isReplay else { return true }
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+            isHistoricalRequest = true
+        case let .questionAsked(p):
+            guard event.isReplay else { return true }
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+            isHistoricalRequest = true
+        case let .jumpTargetUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .sessionMetadataUpdated(p):
+            if p.source == .rollout, !event.isReplay { return true }
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .claudeSessionMetadataUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .geminiSessionMetadataUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .openCodeSessionMetadataUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .cursorSessionMetadataUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .piSessionMetadataUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .hermesSessionMetadataUpdated(p):
+            (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         default: return true
         }
         guard let session = sessionsByID[id] else { return true }
         if let resolvedRequestID, let currentID = session.actionableRequestID,
-           currentID != resolvedRequestID { return false }
+           currentID != resolvedRequestID {
+            guard let resolvedRequestIssuedAt, let currentIssuedAt = session.actionableRequestAt,
+                  resolvedRequestIssuedAt > currentIssuedAt else { return false }
+        }
+        if isHistoricalRequest, timestamp <= (session.lastCompletionAt ?? .distantPast) { return false }
         return timestamp >= (session.lastActivityAt ?? .distantPast)
             && timestamp >= (session.lastCompletionAt ?? .distantPast)
     }
@@ -95,7 +125,9 @@ public struct SessionState: Equatable, Sendable {
 
     public mutating func apply(_ event: AgentEvent) {
         guard accepts(event) else { return }
-        switch event {
+        switch event.originalEvent {
+        case .replayed:
+            return // originalEvent removes all replay wrappers.
         case let .sessionContextRestored(payload):
             let context = payload.session
             guard var existing = sessionsByID[context.id] else {
@@ -192,6 +224,7 @@ public struct SessionState: Equatable, Sendable {
                 if payload.phase != .waitingForAnswer {
                     session.questionPrompt = nil
                 }
+                if session.actionableRequestID == nil { session.actionableRequestAt = nil }
             }
 
             if let metadata = payload.antigravityMetadata {
@@ -213,6 +246,7 @@ public struct SessionState: Equatable, Sendable {
             session.summary = payload.request.summary
             session.permissionRequest = payload.request
             session.questionPrompt = nil
+            session.actionableRequestAt = payload.timestamp
             session.updatedAt = payload.timestamp
             session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             upsert(session)
@@ -226,6 +260,7 @@ public struct SessionState: Equatable, Sendable {
             session.summary = payload.prompt.title
             session.questionPrompt = payload.prompt
             session.permissionRequest = nil
+            session.actionableRequestAt = payload.timestamp
             session.updatedAt = payload.timestamp
             session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             upsert(session)
@@ -239,6 +274,7 @@ public struct SessionState: Equatable, Sendable {
             session.summary = payload.summary
             session.permissionRequest = nil
             session.questionPrompt = nil
+            session.actionableRequestAt = nil
             session.updatedAt = payload.timestamp
             session.lastCompletionAt = payload.timestamp
             if payload.isSessionEnd == true {
@@ -255,7 +291,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.jumpTarget = payload.jumpTarget
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             Self.refreshCodexAppClassification(for: &session)
             upsert(session)
 
@@ -265,7 +301,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.codexMetadata = payload.codexMetadata.isEmpty ? nil : payload.codexMetadata
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .claudeSessionMetadataUpdated(payload):
@@ -274,7 +310,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.claudeMetadata = payload.claudeMetadata.isEmpty ? nil : payload.claudeMetadata
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .geminiSessionMetadataUpdated(payload):
@@ -283,7 +319,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.geminiMetadata = payload.geminiMetadata.isEmpty ? nil : payload.geminiMetadata
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .hermesSessionMetadataUpdated(payload):
@@ -295,7 +331,7 @@ public struct SessionState: Equatable, Sendable {
             if let jumpTarget = payload.jumpTarget {
                 session.jumpTarget = jumpTarget
             }
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .openCodeSessionMetadataUpdated(payload):
@@ -304,7 +340,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.openCodeMetadata = payload.openCodeMetadata.isEmpty ? nil : payload.openCodeMetadata
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .cursorSessionMetadataUpdated(payload):
@@ -313,7 +349,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.cursorMetadata = payload.cursorMetadata.isEmpty ? nil : payload.cursorMetadata
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .piSessionMetadataUpdated(payload):
@@ -322,7 +358,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.piMetadata = payload.piMetadata.isEmpty ? nil : payload.piMetadata
-            session.updatedAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
         case let .sessionHeartbeat(payload) where sessionsByID[payload.sessionID] == nil:
@@ -359,6 +395,7 @@ public struct SessionState: Equatable, Sendable {
             session.summary = payload.summary
             session.permissionRequest = nil
             session.questionPrompt = nil
+            session.actionableRequestAt = nil
             session.updatedAt = payload.timestamp
             session.lastActivityAt = payload.timestamp
             upsert(session)
@@ -375,6 +412,7 @@ public struct SessionState: Equatable, Sendable {
         }
 
         session.permissionRequest = nil
+        session.actionableRequestAt = nil
         session.updatedAt = timestamp
 
         if resolution.isApproved {
@@ -414,6 +452,7 @@ public struct SessionState: Equatable, Sendable {
         }
 
         session.questionPrompt = nil
+        session.actionableRequestAt = nil
         session.phase = .running
         session.lastActivityAt = timestamp
         let summary = response.displaySummary

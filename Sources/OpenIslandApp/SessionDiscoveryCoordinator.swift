@@ -295,6 +295,13 @@ final class SessionDiscoveryCoordinator {
                 merged.summary = discovered.summary
                 merged.permissionRequest = discovered.permissionRequest
                 merged.questionPrompt = discovered.questionPrompt
+                merged.actionableRequestAt = discovered.actionableRequestAt
+                if let activity = discovered.lastActivityAt {
+                    merged.lastActivityAt = max(existing.lastActivityAt ?? .distantPast, activity)
+                }
+                if let completion = discovered.lastCompletionAt {
+                    merged.lastCompletionAt = max(existing.lastCompletionAt ?? .distantPast, completion)
+                }
             }
         }
 
