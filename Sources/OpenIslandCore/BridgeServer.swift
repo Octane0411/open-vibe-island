@@ -8,6 +8,12 @@ public final class BridgeServer: @unchecked Sendable {
         var isBlocking = false
     }
 
+    private struct OutputFrame {
+        let data: Data
+        let deadline: DispatchTime
+        var offset = 0
+    }
+
     private struct ClientConnection {
         let id: UUID
         let fileDescriptor: Int32
@@ -18,6 +24,12 @@ public final class BridgeServer: @unchecked Sendable {
         var awaitingRegistration = true
         var registrationEvents: [RegistrationEvent] = []
         var registrationBytes = 0
+        var registrationBaselines: [String: AgentSession] = [:]
+        var output: [OutputFrame] = []
+        var outputBytes = 0
+        var writeSource: DispatchSourceWrite?
+        var outputTimer: DispatchSourceTimer?
+        let sourceGroup: DispatchGroup
     }
 
     private struct PendingApproval {
@@ -228,7 +240,11 @@ public final class BridgeServer: @unchecked Sendable {
         pendingAntigravityReplies.removeAll()
 
         let activeConnections = Array(clients.values)
-        activeConnections.forEach { $0.readSource.cancel() }
+        activeConnections.forEach {
+            $0.writeSource?.cancel()
+            $0.outputTimer?.cancel()
+            $0.readSource.cancel()
+        }
         clients.removeAll()
 
         for listener in listeners {
@@ -271,23 +287,21 @@ public final class BridgeServer: @unchecked Sendable {
         readSource.setEventHandler { [weak self] in
             self?.readAvailableData(from: clientID)
         }
-        readSource.setCancelHandler { [weak self] in
-            guard let self else {
-                return
-            }
-
-            if let client = self.clients[clientID] {
-                close(client.fileDescriptor)
-            } else {
-                close(fileDescriptor)
-            }
+        let sourceGroup = DispatchGroup()
+        sourceGroup.enter()
+        // A descriptor must outlive both read and write source cancellation.
+        // Only this handler closes it, including when the server is released.
+        readSource.setCancelHandler { [queue] in
+            sourceGroup.leave()
+            sourceGroup.notify(queue: queue) { close(fileDescriptor) }
         }
 
         clients[clientID] = ClientConnection(
             id: clientID,
             fileDescriptor: fileDescriptor,
             readSource: readSource,
-            role: nil
+            role: nil,
+            sourceGroup: sourceGroup
         )
         readSource.resume()
 
@@ -356,6 +370,7 @@ public final class BridgeServer: @unchecked Sendable {
             clients[clientID]?.awaitingRegistration = false
             clients[clientID]?.registrationEvents.removeAll()
             clients[clientID]?.registrationBytes = 0
+            clients[clientID]?.registrationBaselines.removeAll()
         }
         switch command {
         case let .registerClient(role):
@@ -365,14 +380,16 @@ public final class BridgeServer: @unchecked Sendable {
 
             let needsCatchUp = client.role != .observer && role == .observer
             let backlog = client.registrationEvents
+            let baselines = client.registrationBaselines
             client.awaitingRegistration = false
             client.registrationEvents.removeAll()
             client.registrationBytes = 0
+            client.registrationBaselines.removeAll()
             client.role = role
             clients[clientID] = client
             if needsCatchUp {
-                replayRegistrationEvents(backlog, to: clientID)
-                replayPendingInteractions(to: clientID)
+                let restored = replayRegistrationEvents(backlog, baselines: baselines, to: clientID)
+                replayPendingInteractions(to: clientID, restored: restored)
             }
             send(.response(.acknowledged), to: clientID)
 
@@ -470,6 +487,7 @@ public final class BridgeServer: @unchecked Sendable {
                 return "Permission denied in Open Island."
             }()
 
+            let baseline = localState.session(id: sessionID)
             localState.resolvePermission(sessionID: sessionID, resolution: resolution)
             broadcast([.event(
                 resolution.isApproved
@@ -488,7 +506,7 @@ public final class BridgeServer: @unchecked Sendable {
                             timestamp: .now
                         )
                     )
-            )])
+            )], baseline: baseline)
             resolvePendingApproval(sessionID: sessionID, resolution: resolution)
             send(.response(.acknowledged), to: clientID)
 
@@ -3965,8 +3983,9 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func emit(_ event: AgentEvent) {
+        let baseline = localState.session(id: registrationSessionID(event))
         localState.apply(event)
-        broadcast([.event(event)])
+        broadcast([.event(event)], baseline: baseline)
     }
 
     private func hasSession(id: String) -> Bool {
@@ -4025,40 +4044,8 @@ public final class BridgeServer: @unchecked Sendable {
         }
     }
 
-    private func replayRegistrationEvents(_ backlog: [RegistrationEvent], to clientID: UUID) {
-        let pendingIDs = Set(pendingReplaySessions.map(\.id))
-        for entry in backlog {
-            let id = registrationSessionID(entry.event)
-            // Pending sessions are reconstructed once from their freshest
-            // context below, including the authoritative actionable request.
-            guard !pendingIDs.contains(id), !entry.isBlocking else { continue }
-            var event = entry.event
-            if case var .sessionStarted(payload) = event,
-               let current = localState.session(id: id) {
-                payload.title = current.title
-                payload.jumpTarget = current.jumpTarget
-                payload.codexMetadata = current.codexMetadata
-                payload.claudeMetadata = current.claudeMetadata
-                payload.geminiMetadata = current.geminiMetadata
-                payload.openCodeMetadata = current.openCodeMetadata
-                payload.cursorMetadata = current.cursorMetadata
-                payload.piMetadata = current.piMetadata
-                payload.hermesMetadata = current.hermesMetadata
-                payload.antigravityMetadata = current.antigravityMetadata
-                event = .sessionStarted(payload)
-            }
-            send(.event(event), to: clientID)
-        }
-    }
-
-    private func replayPendingInteractions(to clientID: UUID) {
-        for saved in pendingReplaySessions.sorted(by: { $0.id < $1.id }) {
-            var session = localState.session(id: saved.id) ?? saved
-            session.permissionRequest = session.permissionRequest ?? saved.permissionRequest
-            session.questionPrompt = session.questionPrompt ?? saved.questionPrompt
-            if session.permissionRequest != nil { session.phase = .waitingForApproval }
-            else if session.questionPrompt != nil { session.phase = .waitingForAnswer }
-            send(.event(.sessionStarted(SessionStarted(
+    private func replayStart(_ session: AgentSession) -> SessionStarted {
+        return SessionStarted(
                 sessionID: session.id,
                 title: session.title,
                 tool: session.tool,
@@ -4076,7 +4063,87 @@ public final class BridgeServer: @unchecked Sendable {
                 hermesMetadata: session.hermesMetadata,
                 antigravityMetadata: session.antigravityMetadata,
                 isRemote: session.isRemote
-            ))), to: clientID)
+            )
+    }
+
+    private func replayTarget(_ retained: JumpTarget?, snapshot: JumpTarget?) -> JumpTarget? {
+        guard var target = retained else { return snapshot }
+        guard let snapshot else { return target }
+        if target.terminalApp.caseInsensitiveCompare("Unknown") == .orderedSame,
+           snapshot.terminalApp.caseInsensitiveCompare("Unknown") != .orderedSame {
+            target = snapshot
+        }
+        guard target.terminalApp == snapshot.terminalApp else { return target }
+        target.terminalSessionID = target.terminalSessionID ?? snapshot.terminalSessionID
+        target.terminalTTY = target.terminalTTY ?? snapshot.terminalTTY
+        target.warpPaneUUID = target.warpPaneUUID ?? snapshot.warpPaneUUID
+        target.codexThreadID = target.codexThreadID ?? snapshot.codexThreadID
+        target.tmuxTarget = target.tmuxTarget ?? snapshot.tmuxTarget
+        target.tmuxSocketPath = target.tmuxSocketPath ?? snapshot.tmuxSocketPath
+        return target
+    }
+
+    private func replayContext(_ retained: AgentSession) -> AgentSession {
+        guard let current = localState.session(id: retained.id) else { return retained }
+        var session = retained
+        session.jumpTarget = replayTarget(retained.jumpTarget, snapshot: current.jumpTarget)
+        session.codexMetadata = retained.codexMetadata ?? current.codexMetadata
+        session.claudeMetadata = retained.claudeMetadata ?? current.claudeMetadata
+        session.geminiMetadata = retained.geminiMetadata ?? current.geminiMetadata
+        session.openCodeMetadata = retained.openCodeMetadata ?? current.openCodeMetadata
+        session.cursorMetadata = retained.cursorMetadata ?? current.cursorMetadata
+        session.piMetadata = retained.piMetadata ?? current.piMetadata
+        session.hermesMetadata = retained.hermesMetadata ?? current.hermesMetadata
+        session.antigravityMetadata = retained.antigravityMetadata ?? current.antigravityMetadata
+        return session
+    }
+
+    private func replayRegistrationEvents(
+        _ backlog: [RegistrationEvent], baselines: [String: AgentSession], to clientID: UUID
+    ) -> Set<String> {
+        var initialized = Set<String>()
+        for entry in backlog {
+            guard !entry.isBlocking else { continue }
+            let id = registrationSessionID(entry.event)
+            var event = entry.event
+            if initialized.insert(id).inserted,
+               let baseline = baselines[id] {
+                if case .sessionStarted = event {} else {
+                    send(.event(.sessionStarted(replayStart(replayContext(baseline)))), to: clientID)
+                }
+            }
+            let snapshotTarget = localState.session(id: id)?.jumpTarget
+            switch event {
+            case var .sessionStarted(payload):
+                var state = SessionState()
+                state.apply(event)
+                if let retained = state.session(id: id) {
+                    payload = replayStart(replayContext(retained))
+                }
+                event = .sessionStarted(payload)
+            case var .jumpTargetUpdated(payload):
+                payload.jumpTarget = replayTarget(payload.jumpTarget, snapshot: snapshotTarget) ?? payload.jumpTarget
+                event = .jumpTargetUpdated(payload)
+            case var .hermesSessionMetadataUpdated(payload):
+                if payload.jumpTarget != nil {
+                    payload.jumpTarget = replayTarget(payload.jumpTarget, snapshot: snapshotTarget)
+                }
+                event = .hermesSessionMetadataUpdated(payload)
+            default: break
+            }
+            send(.event(event), to: clientID)
+        }
+        return initialized
+    }
+
+    private func replayPendingInteractions(to clientID: UUID, restored: Set<String>) {
+        for saved in pendingReplaySessions.sorted(by: { $0.id < $1.id }) {
+            var session = replayContext(saved)
+            if session.permissionRequest != nil { session.phase = .waitingForApproval }
+            else if session.questionPrompt != nil { session.phase = .waitingForAnswer }
+            if !restored.contains(session.id) {
+                send(.event(.sessionStarted(replayStart(session))), to: clientID)
+            }
 
             if let request = session.permissionRequest {
                 send(.event(.permissionRequested(PermissionRequested(
@@ -4095,35 +4162,94 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func send(_ envelope: BridgeEnvelope, to clientID: UUID) {
-        guard let client = clients[clientID] else {
+        guard var client = clients[clientID] else { return }
+        guard let data = try? BridgeCodec.encodeLine(envelope),
+              data.count <= 8 * 1_024 * 1_024 - client.outputBytes else {
+            removeClient(clientID)
             return
         }
-
-        do {
-            let data = try BridgeCodec.encodeLine(envelope)
-            try writeAll(data, to: client.fileDescriptor)
-        } catch {
-            removeClient(clientID)
+        client.output.append(OutputFrame(data: data, deadline: .now() + .seconds(1)))
+        client.outputBytes += data.count
+        if client.writeSource == nil {
+            let source = DispatchSource.makeWriteSource(fileDescriptor: client.fileDescriptor, queue: queue)
+            let group = client.sourceGroup
+            group.enter()
+            source.setCancelHandler { group.leave() }
+            source.setEventHandler { [weak self] in self?.drainOutput(to: clientID) }
+            client.writeSource = source
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.setEventHandler { [weak self] in
+                guard let self, let first = self.clients[clientID]?.output.first else { return }
+                if DispatchTime.now() >= first.deadline {
+                    self.removeClient(clientID)
+                } else {
+                    self.clients[clientID]?.outputTimer?.schedule(deadline: first.deadline)
+                }
+            }
+            client.outputTimer = timer
+            timer.schedule(deadline: client.output[0].deadline)
+            clients[clientID] = client
+            source.resume()
+            timer.resume()
+        } else {
+            clients[clientID] = client
         }
+    }
+
+    private func drainOutput(to clientID: UUID) {
+        guard var client = clients[clientID] else { return }
+        var budget = 65_536
+        while budget > 0, var frame = client.output.first {
+            guard DispatchTime.now() < frame.deadline else {
+                removeClient(clientID)
+                return
+            }
+            let count = min(budget, frame.data.count - frame.offset)
+            let written = frame.data.withUnsafeBytes {
+                Darwin.write(client.fileDescriptor, $0.baseAddress!.advanced(by: frame.offset), count)
+            }
+            if written == -1 && (errno == EAGAIN || errno == EWOULDBLOCK) { break }
+            if written == -1 && errno == EINTR { break }
+            guard written > 0 else { removeClient(clientID); return }
+            frame.offset += written
+            budget -= written
+            client.outputBytes -= written
+            if frame.offset == frame.data.count { client.output.removeFirst() }
+            else { client.output[0] = frame }
+        }
+        if let next = client.output.first {
+            client.outputTimer?.schedule(deadline: next.deadline)
+        } else {
+            client.writeSource?.cancel()
+            client.outputTimer?.cancel()
+            client.writeSource = nil
+            client.outputTimer = nil
+        }
+        clients[clientID] = client
     }
 
     /// Sends events only to clients registered as observers. Hook helpers
     /// never register: they wait for their own response, and may still be
-    /// writing a large command and not reading yet. Writing events to such a
-    /// helper fills its socket and blocks this queue, which stalls every
-    /// other hook (#777).
-    private func broadcast(_ envelopes: [BridgeEnvelope]) {
+    /// writing a large command and not reading yet. They receive only their
+    /// own response; output backpressure is handled per connection (#777).
+    private func broadcast(_ envelopes: [BridgeEnvelope], baseline: AgentSession?) {
         for envelope in envelopes {
             guard case let .event(event) = envelope,
                   let data = try? BridgeCodec.encodeLine(envelope) else { continue }
             for id in Array(clients.keys) {
                 guard let client = clients[id], client.awaitingRegistration else { continue }
-                guard data.count <= 8 * 1_024 * 1_024 - client.registrationBytes else {
+                let sessionID = registrationSessionID(event)
+                let needsBaseline = client.registrationBaselines[sessionID] == nil
+                    && !client.registrationEvents.contains { registrationSessionID($0.event) == sessionID }
+                let savedBaseline = needsBaseline ? baseline : nil
+                let baselineBytes = savedBaseline.flatMap { try? JSONEncoder().encode($0).count } ?? 0
+                guard data.count + baselineBytes <= 8 * 1_024 * 1_024 - client.registrationBytes else {
                     removeClient(id)
                     continue
                 }
                 clients[id]?.registrationEvents.append(RegistrationEvent(event: event))
-                clients[id]?.registrationBytes += data.count
+                clients[id]?.registrationBytes += data.count + baselineBytes
+                if let savedBaseline { clients[id]?.registrationBaselines[sessionID] = savedBaseline }
             }
         }
         let clientIDs = clients.values
@@ -4214,6 +4340,8 @@ public final class BridgeServer: @unchecked Sendable {
             )
         }
 
+        client.writeSource?.cancel()
+        client.outputTimer?.cancel()
         client.readSource.cancel()
     }
 }

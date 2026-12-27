@@ -25,6 +25,131 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+
+    @Test(arguments: [200_000, 9 * 1_024 * 1_024])
+    func observerOutputPreservesPartialFramesOrDisconnectsOnOverflow(size: Int) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let helper = BridgeCommandClient(socketURL: url)
+        _ = try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .onSessionStart, sessionID: "output", cwd: "/tmp"
+        )))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        let registration = try BridgeCodec.encodeLine(.command(.registerClient(role: .observer)))
+        try writeAll(registration, to: observer)
+        _ = try readThroughResponse(from: observer)
+        let prompt = QuestionPrompt(title: String(repeating: "x", count: size), options: ["Yes"])
+        #expect(try helper.send(.requestQuestion(sessionID: "output", prompt: prompt), timeout: 5) == .acknowledged)
+        if size > 8 * 1_024 * 1_024 {
+            var byte: UInt8 = 0
+            #expect(read(observer, &byte, 1) == 0)
+        } else {
+            try writeAll(registration, to: observer)
+            let reply = try readThroughResponse(from: observer)
+            #expect(reply.count == 2)
+            if case let .event(.questionAsked(payload)) = reply.first {
+                #expect(payload.prompt == prompt)
+            } else { Issue.record("Missing intact question frame") }
+            #expect(reply.last == .response(.acknowledged))
+        }
+        #expect(try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .onSessionEnd, sessionID: "output", cwd: "/tmp"
+        ))) == .acknowledged)
+    }
+
+    @Test(arguments: [false, true])
+    func replayPreservesContextAcrossPartialSnapshotAndQueuedTargetUpdate(repaired: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let helper = BridgeCommandClient(socketURL: url)
+        for (event, tty) in [(CodexHookEventName.sessionStart, "old"), (.userPromptSubmit, "new")] {
+            _ = try helper.send(.processCodexHook(CodexHookPayload(
+                cwd: "/tmp", hookEventName: event, model: "test", permissionMode: .default,
+                sessionID: "context", terminalApp: "Unknown", terminalTTY: tty,
+                transcriptPath: nil, prompt: "Retained prompt"
+            )))
+        }
+        let expected = try #require(server.sessionStateSnapshotForTests().session(id: "context"))
+        var partial = expected
+        partial.codexMetadata = nil
+        partial.jumpTarget = repaired ? JumpTarget(
+            terminalApp: "Codex.app", workspaceName: "tmp", paneTitle: "thread",
+            workingDirectory: "/tmp", codexThreadID: "repaired-thread"
+        ) : nil
+        server.updateStateSnapshot(SessionState(sessions: [partial]))
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        var recovered = SessionState()
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope { recovered.apply(event) }
+        }
+        let session = try #require(recovered.session(id: "context"))
+        #expect(session.codexMetadata == expected.codexMetadata)
+        #expect(session.jumpTarget == (repaired ? partial.jumpTarget : expected.jumpTarget))
+    }
+
+    @Test
+    func completionReplayIncludesSessionThatStartedBeforeConnection() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let helper = BridgeCommandClient(socketURL: url)
+        _ = try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .onSessionStart, sessionID: "before-connect", cwd: "/tmp"
+        )))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        _ = try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .postLLMCall, sessionID: "before-connect", cwd: "/tmp",
+            extra: .object(["assistant_response": .string("Recovered")])
+        )))
+        server.updateStateSnapshot(SessionState())
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        var state = SessionState()
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope {
+                if case .sessionCompleted = event {
+                    #expect(state.session(id: "before-connect") != nil)
+                    #expect(state.session(id: "before-connect")?.phase != .completed)
+                }
+                state.apply(event)
+            }
+        }
+        #expect(state.session(id: "before-connect")?.phase == .completed)
+        #expect(state.session(id: "before-connect")?.hermesMetadata?.lastAssistantMessage == "Recovered")
+    }
+
+    @Test
+    func stalledRegisteredObserverDoesNotBlockHelpers() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        let observer = try connectRawClient(to: url)
+        defer { close(observer); server.stop() }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        _ = try readThroughResponse(from: observer)
+        for index in 0..<40 {
+            #expect(try BridgeCommandClient(socketURL: url).send(.processHermesHook(HermesHookPayload(
+                hookEventName: .postLLMCall, sessionID: "stalled", cwd: "/tmp",
+                extra: .object(["assistant_response": .string(String(index) + String(repeating: "x", count: 20_000))])
+            )), timeout: 0.5) == .acknowledged)
+        }
+        usleep(1_100_000)
+        try makeSocketNonBlocking(observer)
+        var bytes = [UInt8](repeating: 0, count: 8_192)
+        var count = read(observer, &bytes, bytes.count)
+        while count > 0 { count = read(observer, &bytes, bytes.count) }
+        #expect(count == 0 || (count == -1 && errno == ECONNRESET))
+    }
     @Test
     func slowlyDrainingPeerCannotExtendWriteDeadline() throws {
         let socketURL = BridgeSocketLocation.uniqueTestURL()
@@ -112,8 +237,8 @@ struct BridgeSlowClientTests {
         #expect(try readThroughResponse(from: observer) == [.response(.acknowledged)])
     }
 
-    @Test(arguments: [false, true])
-    func pendingReplayPreservesRepairedCodexTarget(snapshotHasRequest: Bool) throws {
+    @Test(arguments: [0, 1, 2])
+    func pendingReplayPreservesRepairedCodexTarget(snapshotKind: Int) throws {
         let socketURL = BridgeSocketLocation.uniqueTestURL()
         let server = BridgeServer(socketURL: socketURL)
         try server.start()
@@ -136,7 +261,8 @@ struct BridgeSlowClientTests {
             sessionID: saved.id, title: saved.title, tool: .codex, summary: saved.summary,
             timestamp: .now, jumpTarget: target
         )))
-        if snapshotHasRequest, let request = saved.permissionRequest {
+        if snapshotKind != 0, var request = saved.permissionRequest {
+            if snapshotKind == 2 { request.title = "Stale request A" }
             snapshot.apply(.permissionRequested(PermissionRequested(
                 sessionID: saved.id, request: request, timestamp: .now
             )))
@@ -311,6 +437,12 @@ struct BridgeSlowClientTests {
         let helper = try connectRawClient(to: socketURL)
         defer { close(helper) }
         let sessionID = "late-observer-session"
+        for event in [ClaudeHookEventName.userPromptSubmit, .stop] {
+            _ = try BridgeCommandClient(socketURL: socketURL).send(.processClaudeHook(ClaudeHookPayload(
+                cwd: "/tmp/worktree", hookEventName: event, sessionID: sessionID,
+                prompt: "Earlier turn"
+            )))
+        }
         let toolInput: ClaudeHookJSONValue = isQuestion
             ? .object(["questions": .array([.object([
                 "question": .string("Which environment?"),
@@ -342,7 +474,17 @@ struct BridgeSlowClientTests {
 
         // AppModel can push a snapshot that has not seen the missed event.
         // Pending hook records must retain enough context to recover it.
-        server.updateStateSnapshot(SessionState())
+        var stale = SessionState()
+        if isQuestion {
+            var session = expected
+            session.questionPrompt = nil
+            session.permissionRequest = PermissionRequest(
+                title: "Old permission", summary: "Do not replay", affectedPath: "/old",
+                primaryActionTitle: "Allow", secondaryActionTitle: "Deny"
+            )
+            stale = SessionState(sessions: [session])
+        }
+        server.updateStateSnapshot(stale)
 
         try writeAll(registration, to: lateObserver)
         let replay = try readThroughResponse(from: lateObserver)
@@ -351,7 +493,12 @@ struct BridgeSlowClientTests {
             if case let .event(event) = envelope { return event }
             return nil
         }
-        #expect(events.count == 2)
+        #expect(events.filter {
+            if case .permissionRequested = $0 { return true }
+            if case .questionAsked = $0 { return true }
+            return false
+        }.count == 1)
+        #expect(events.contains { if case .sessionCompleted = $0 { return true }; return false })
         for event in events { recovered.apply(event) }
         let session = try #require(recovered.session(id: sessionID))
         #expect(session.phase == phase)
@@ -447,14 +594,14 @@ struct BridgeSlowClientTests {
                 if afterSlowWrite {
                     // Consume most of the deadline before draining the large
                     // command, then leave the response read with little time.
-                    usleep(750_000)
+                    usleep(1_250_000)
                 }
                 _ = try readThroughEnvelope(from: accepted) {
                     if case .command = $0 { return true }
                     return false
                 }
                 if afterSlowWrite {
-                    usleep(1_500_000)
+                    usleep(2_500_000)
                 } else {
                     // Non-response envelopes must not renew the read budget.
                     let greeting = try BridgeCodec.encodeLine(.hello(BridgeHello()))
@@ -485,7 +632,7 @@ struct BridgeSlowClientTests {
             : .registerClient(role: .observer)
         let start = Date()
         do {
-            _ = try BridgeCommandClient(socketURL: socketURL).send(command, timeout: 1)
+            _ = try BridgeCommandClient(socketURL: socketURL).send(command, timeout: afterSlowWrite ? 2 : 1)
             Issue.record("Expected the response phase to time out")
         } catch {
             guard case .responseTimedOut = error as? BridgeTransportError else {
@@ -494,7 +641,9 @@ struct BridgeSlowClientTests {
             }
         }
         let elapsed = Date().timeIntervalSince(start)
-        #expect(elapsed < 1.4, "send took \(elapsed) s against a 1 s timeout")
+        // A renewed two-second read timeout would take at least 3.25 s.
+        // Leave enough scheduling margin for the parallel core suite.
+        #expect(elapsed < (afterSlowWrite ? 2.8 : 1.4), "send exceeded its remaining response budget: \(elapsed) s")
     }
 
     @Test

@@ -25,14 +25,26 @@ before its registration acknowledgement. Catch-up goes only to that observer;
 repeated registration on the same connection does not replay it. Pending hook
 records retain their session context even if an app snapshot has not seen the
 request yet, and resolving or disconnecting a hook removes it from catch-up.
-Replay prefers current session context, preserving discovery-repaired jump
-targets, and falls back to the saved pending request when snapshots lack it.
+Active pending records own the replayed request and its waiting phase. Snapshot
+requests never replace those actions. Retained context preserves populated
+metadata and resolved jump targets; snapshots fill missing context and supply
+discovery-repaired targets without replacing retained fields with nil.
 
 Connections retain events between acceptance and their first command. Observer
 registration delivers this backlog in order before its acknowledgement; command
 helpers discard it without receiving broadcasts. Blocking requests are recovered
 only while still pending. Each connection has an 8 MiB encoded-event backlog
-limit; exceeding it closes the connection instead of silently losing catch-up.
+limit, including the session baseline captured before each session's first queued
+event. Baselines allow replay when the session started before connection.
+Exceeding the limit closes the connection. Recovery is connection-scoped, not
+durable history across disconnects or server restarts.
+
+Server output uses per-client FIFO queues and nonblocking readiness callbacks.
+Each callback writes at most 64 KiB. A client is disconnected if unsent output
+exceeds 8 MiB or its oldest frame reaches its one-second monotonic deadline.
+Partial progress does not renew that deadline. Catch-up precedes registration
+acknowledgement, and later live events follow it. A stalled observer cannot hold
+the server queue while other helpers wait.
 
 Command helpers use the remaining command timeout for each response read,
 including time already spent writing. Receiving a greeting or an event does not
