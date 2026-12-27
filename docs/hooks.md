@@ -69,7 +69,11 @@ does not trigger process-alive marking, start notifications or Watch events.
 Replayed events do not trigger attachment or process-alive marking in app
 monitoring. Accepted events still update session state, and live bridge events
 retain their monitoring updates. Replayed starts preserve existing attachment,
-end-state and heartbeat monitoring values. An absent session can recover its
+process-alive values and polling counters. A start strictly newer than the known
+lifecycle and heartbeat signals reopens an ended lifecycle. For Pi/OMP, its original
+timestamp becomes the heartbeat anchor so later live heartbeats can resume without
+immediate expiry against the prior lifecycle. Duplicate or older starts preserve
+the ended flag and heartbeat anchor. An absent session can recover its
 presentation without claiming fresh process liveness. Heartbeat timestamps never
 move backward; replayed heartbeats do not reset process counters or reconnect grace.
 The app and its in-process bridge share this event schema. Command helpers keep

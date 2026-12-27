@@ -200,15 +200,21 @@ public struct SessionState: Equatable, Sendable {
             }
             session.processNotSeenCount = 0
             if event.isReplay {
-                // Historical starts restore presentation, not fresh evidence
-                // that a process is alive or an ended session has reopened.
+                // Replay is not fresh process evidence. A strictly newer start
+                // can still reopen the lifecycle so live heartbeats can resume.
                 session.attachmentState = previous?.attachmentState ?? .stale
-                session.isSessionEnded = previous?.isSessionEnded ?? false
                 session.isProcessAlive = previous?.isProcessAlive ?? false
                 session.processNotSeenCount = previous?.processNotSeenCount ?? 0
                 if let previous {
+                    let latestSignal = [
+                        previous.lastActivityAt, previous.lastCompletionAt,
+                        previous.lastHeartbeatAt, previous.heartbeatReconnectStartedAt,
+                    ].compactMap { $0 }.max() ?? .distantPast
+                    let startsNewLifecycle = payload.timestamp > latestSignal
+                    session.isSessionEnded = previous.isSessionEnded && !startsNewLifecycle
                     session.isHookManaged = previous.isHookManaged
-                    session.lastHeartbeatAt = previous.lastHeartbeatAt
+                    session.lastHeartbeatAt = startsNewLifecycle && (payload.tool == .pi || payload.tool == .ohMyPi)
+                        ? payload.timestamp : previous.lastHeartbeatAt
                     session.heartbeatReconnectStartedAt = previous.heartbeatReconnectStartedAt
                 }
             }

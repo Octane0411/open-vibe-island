@@ -25,6 +25,68 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test(arguments: [PiAgentVariant.pi, .ohMyPi])
+    func registrationReplayReopensResumedSessionForLiveHeartbeats(agent: PiAgentVariant) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let id = "resumed-during-registration"
+        let endedAt = Date.now.addingTimeInterval(-60)
+        var ended = AgentSession(
+            id: id, title: "Ended", tool: agent.tool, origin: .live,
+            attachmentState: .detached, phase: .completed, summary: "Ended", updatedAt: endedAt
+        )
+        ended.isHookManaged = true
+        ended.isSessionEnded = true
+        ended.processNotSeenCount = 7
+        ended.lastHeartbeatAt = endedAt.addingTimeInterval(-1)
+        var receiver = SessionState(sessions: [ended])
+        server.updateStateSnapshot(receiver)
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let helper = BridgeCommandClient(socketURL: url)
+        #expect(try helper.send(.processPiHook(PiHookPayload(
+            hookEventName: .sessionStart, agent: agent, sessionID: id, cwd: "/tmp"
+        ))) == .acknowledged)
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let replay = try readThroughResponse(from: observer)
+        for envelope in replay {
+            if case let .event(event) = envelope {
+                #expect(event.isReplay)
+                receiver.apply(event)
+            }
+        }
+        let resumed = try #require(receiver.session(id: id))
+        try #require(!resumed.isSessionEnded)
+        #expect(!resumed.isProcessAlive)
+        #expect(resumed.processNotSeenCount == 7)
+        #expect(resumed.attachmentState == .detached)
+        #expect((resumed.lastHeartbeatAt ?? .distantPast) > endedAt)
+
+        // AppModel publishes its replay result back to the server. A stale
+        // ended flag here would make the server silently drop new heartbeats.
+        server.updateStateSnapshot(receiver)
+        #expect(try helper.send(.processPiHook(PiHookPayload(
+            hookEventName: .heartbeat, agent: agent, sessionID: id, cwd: "/tmp"
+        ))) == .acknowledged)
+        let live = try readThroughEnvelope(from: observer) {
+            if case .event(.sessionHeartbeat) = $0 { return true }; return false
+        }
+        for envelope in live {
+            if case let .event(event) = envelope {
+                #expect(!event.isReplay)
+                receiver.apply(event)
+            }
+        }
+        let active = try #require(receiver.session(id: id))
+        #expect(!active.isSessionEnded)
+        #expect(active.isProcessAlive)
+        #expect(active.processNotSeenCount == 0)
+        #expect(active.isVisibleInIsland)
+    }
+
     @Test(arguments: ["ended", "hook", "process"])
     func registrationReplayPreservesStartAndHeartbeatMonitoring(monitoring: String) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
