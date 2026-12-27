@@ -131,6 +131,19 @@ public struct SessionState: Equatable, Sendable {
             && timestamp >= (session.lastCompletionAt ?? .distantPast)
     }
 
+    /// Rollout activity may lag a hook completion even when its snapshot is newer.
+    /// The app applies this additional check after normal lifecycle admission.
+    public func acceptsRolloutActivity(_ payload: SessionActivityUpdated) -> Bool {
+        guard payload.phase == .running, let session = sessionsByID[payload.sessionID],
+              session.phase == .completed else { return true }
+        guard payload.startsNewTurn == true else { return false }
+        guard let turnID = payload.codexTurnID,
+              turnID == session.completionEvidence?.codexTurnID else { return true }
+        // New to the watcher does not mean new to this receiver. Restored
+        // context may, however, retain the old completed card for a newer turn.
+        return (session.lastActivityAt ?? .distantPast) > (session.lastCompletionAt ?? .distantPast)
+    }
+
     /// A replay baseline can prove that another turn ran without replacing
     /// the receiver's phase, pending action or process-liveness decisions.
     public func isNewCompletion(_ payload: SessionCompleted) -> Bool {
@@ -548,8 +561,9 @@ public struct SessionState: Equatable, Sendable {
             guard accepted || matchesTurn || evidence.codexTurnID == nil else { return false }
             if turnID == nil, evidence.codexTurnID != nil, !startsNewTurn,
                timestamp < (session.lastActivityAt ?? .distantPast) { return false }
-            guard timestamp.timeIntervalSince1970 >= (evidence.activity ?? -.infinity) else { return false }
-            evidence.activity = timestamp.timeIntervalSince1970
+            // A permission or question can reach us after this turn began but
+            // before its boundary. Keep that activity while recording identity.
+            evidence.activity = max(evidence.activity ?? -.infinity, timestamp.timeIntervalSince1970)
             if startsNewTurn || turnID != nil {
                 if evidence.codexTurnID != turnID { evidence.codexTurnStartedAt = nil }
                 evidence.codexTurnID = turnID

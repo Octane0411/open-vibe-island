@@ -8,6 +8,36 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [2.0, 3.0, 5.0], [false, true])
+    func receiptTimedStartCannotOverrideUnidentifiedCompletionOrder(completionOffset: Double, previousIdentified: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        var state = SessionState(sessions: [AgentSession(id: "delayed-start", title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "Working", updatedAt: start)])
+        let previous = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "delayed-start", summary: "Hook completion",
+                                                                    timestamp: start.addingTimeInterval(3), codexTurnID: previousIdentified ? "A" : nil))
+        state.apply(previous)
+        relay.notifyEvent(previous, session: state.session(id: "delayed-start"))
+        for event in CodexAppServerStatusReducer.resumedEvents(threadID: "delayed-start", session: state.session(id: "delayed-start"),
+                                                             at: start.addingTimeInterval(4), turnID: "B") { state.apply(event) }
+        for event in CodexAppServerStatusReducer.events(threadID: "delayed-start", status: CodexThreadStatus(type: .idle, activeFlags: []),
+                                                       session: state.session(id: "delayed-start"), at: start.addingTimeInterval(6)) { state.apply(event) }
+        // The rollout tail contains only the completion. No production start
+        // is available to correct the delayed app-server receipt time.
+        let snapshot = CodexRolloutSnapshot(summary: "Transcript reply", phase: .completed, updatedAt: start.addingTimeInterval(completionOffset),
+                                           isCompleted: true, turnID: "B")
+        let event = try #require(CodexRolloutReducer.events(from: nil, to: snapshot, sessionID: "delayed-start", transcriptPath: "/tmp/delayed-start").last)
+        guard case let .sessionCompleted(completion) = event else { Issue.record("Expected completion"); return }
+        #expect(!state.accepts(event))
+        let current = try #require(state.session(id: "delayed-start"))
+        #expect(current.completionEvidence?.activity == nil)
+        relay.notifyLateCompletion(completion, session: current)
+        relay.notifyLateCompletion(completion, session: current)
+        #expect(recorder.completionCount == (previousIdentified || completionOffset > 3 ? 2 : 1))
+        #expect(state.session(id: current.id) == current)
+    }
+
     @Test(arguments: [false, true])
     func firstRolloutPollDistinguishesOldAndNewTurnStarts(isNewTurn: Bool) {
         let start = Date(timeIntervalSince1970: 1_793_581_200)
