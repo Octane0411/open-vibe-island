@@ -3,6 +3,105 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: [AgentTool.codex, .pi, .ohMyPi], ["ended", "hook", "process"])
+    func replayedStartPreservesMonitoringDecisions(tool: AgentTool, monitoring: String) throws {
+        let timestamp = Date(timeIntervalSince1970: 10_000)
+        let ended = monitoring == "ended"
+        var previous = AgentSession(
+            id: "replayed-start", title: "Previous", tool: tool, origin: .live,
+            attachmentState: .detached, phase: ended ? .completed : .running,
+            summary: "Previous", updatedAt: timestamp
+        )
+        previous.isHookManaged = monitoring != "process"
+        previous.isSessionEnded = ended
+        previous.isProcessAlive = false
+        previous.processNotSeenCount = 7
+        previous.lastHeartbeatAt = timestamp.addingTimeInterval(1)
+        previous.heartbeatReconnectStartedAt = timestamp.addingTimeInterval(2)
+        let start = AgentEvent.sessionStarted(SessionStarted(
+            sessionID: previous.id, title: "Restored", tool: tool, origin: .live,
+            initialPhase: .running, summary: "Start", timestamp: timestamp
+        ))
+        var receiver = SessionState(sessions: [previous])
+        receiver.apply(.replayed(start))
+        let restored = try #require(receiver.session(id: previous.id))
+        #expect(restored.title == "Restored")
+        #expect(restored.attachmentState == previous.attachmentState)
+        #expect(restored.isSessionEnded == ended)
+        #expect(!restored.isProcessAlive)
+        #expect(restored.processNotSeenCount == 7)
+        #expect(restored.isHookManaged == previous.isHookManaged)
+        #expect(restored.isVisibleInIsland == previous.isVisibleInIsland)
+        #expect(restored.lastHeartbeatAt == previous.lastHeartbeatAt)
+        #expect(restored.heartbeatReconnectStartedAt == previous.heartbeatReconnectStartedAt)
+
+        // A real start still supplies fresh liveness and reopens the session.
+        receiver.apply(start)
+        let live = try #require(receiver.session(id: previous.id))
+        #expect(live.attachmentState == .attached)
+        #expect(!live.isSessionEnded)
+        #expect(live.isProcessAlive)
+        #expect(live.processNotSeenCount == 0)
+
+        var empty = SessionState()
+        empty.apply(.replayed(start))
+        let recovered = try #require(empty.session(id: previous.id))
+        #expect(recovered.title == "Restored")
+        #expect(!recovered.isProcessAlive)
+        #expect(recovered.attachmentState == .stale)
+    }
+
+    @Test(arguments: [AgentTool.pi, .ohMyPi], [false, true])
+    func historicalHeartbeatRecoversMissingContextWithoutFreshLiveness(tool: AgentTool, isReplay: Bool) throws {
+        let timestamp = Date(timeIntervalSince1970: 10_000)
+        let start = SessionStarted(
+            sessionID: "heartbeat-recovery", title: "Recovered", tool: tool, origin: .live,
+            initialPhase: .running, summary: "Working", timestamp: timestamp
+        )
+        let heartbeat = AgentEvent.sessionHeartbeat(SessionHeartbeat(
+            sessionID: start.sessionID, timestamp: timestamp.addingTimeInterval(1), recoverySession: start
+        ))
+        var receiver = SessionState()
+        receiver.apply(isReplay ? .replayed(heartbeat) : heartbeat)
+        let recovered = try #require(receiver.session(id: start.sessionID))
+        #expect(recovered.title == start.title)
+        #expect(recovered.isProcessAlive == !isReplay)
+        #expect(recovered.attachmentState == (isReplay ? .stale : .attached))
+        #expect(recovered.lastHeartbeatAt == timestamp.addingTimeInterval(1))
+        #expect(receiver.expireStalePiHeartbeats(before: timestamp.addingTimeInterval(2)) == [start.sessionID])
+    }
+
+    @Test(arguments: [false, true], [-1.0, 0.0, 1.0])
+    func heartbeatOrderingAndReplayPreserveMonitoring(isReplay: Bool, offset: Double) throws {
+        let timestamp = Date(timeIntervalSince1970: 10_000)
+        var previous = AgentSession(
+            id: "heartbeat-order", title: "Pi", tool: .pi, origin: .live,
+            attachmentState: .detached, phase: .running, summary: "Working", updatedAt: timestamp
+        )
+        previous.isHookManaged = false
+        previous.processNotSeenCount = 7
+        previous.lastHeartbeatAt = timestamp
+        previous.heartbeatReconnectStartedAt = timestamp
+        let heartbeat = AgentEvent.sessionHeartbeat(SessionHeartbeat(
+            sessionID: previous.id, timestamp: timestamp.addingTimeInterval(offset)
+        ))
+        var receiver = SessionState(sessions: [previous])
+        receiver.apply(isReplay ? .replayed(heartbeat) : heartbeat)
+        let result = try #require(receiver.session(id: previous.id))
+        let updatesLiveness = !isReplay && offset >= 0
+        #expect(result.lastHeartbeatAt == timestamp.addingTimeInterval(max(0, offset)))
+        #expect(result.isProcessAlive == updatesLiveness)
+        #expect(result.isHookManaged == updatesLiveness)
+        #expect(result.processNotSeenCount == (updatesLiveness ? 0 : 7))
+        #expect(result.heartbeatReconnectStartedAt == (updatesLiveness ? nil : timestamp))
+        #expect(result.attachmentState == .detached)
+
+        previous.isSessionEnded = true
+        receiver = SessionState(sessions: [previous])
+        receiver.apply(isReplay ? .replayed(heartbeat) : heartbeat)
+        #expect(receiver.session(id: previous.id) == previous)
+    }
+
     @Test(arguments: [false, true])
     func historicalRequestsCannotResurrectNewerState(isQuestion: Bool) throws {
         let now = Date(timeIntervalSince1970: 10_000)

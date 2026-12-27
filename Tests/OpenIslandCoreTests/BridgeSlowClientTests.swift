@@ -25,6 +25,63 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test(arguments: ["ended", "hook", "process"])
+    func registrationReplayPreservesStartAndHeartbeatMonitoring(monitoring: String) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let helper = BridgeCommandClient(socketURL: url)
+        let id = "replayed-pi-monitoring"
+        for kind in [PiHookEventName.sessionStart, .heartbeat] {
+            #expect(try helper.send(.processPiHook(PiHookPayload(
+                hookEventName: kind, agent: .pi, sessionID: id, cwd: "/tmp"
+            ))) == .acknowledged)
+        }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let events = try readThroughResponse(from: observer).compactMap { envelope -> AgentEvent? in
+            if case let .event(event) = envelope { return event }; return nil
+        }
+        let start = try #require(events.first { if case .sessionStarted = $0.originalEvent { return true }; return false })
+        let heartbeat = try #require(events.compactMap { event -> SessionHeartbeat? in
+            if case let .sessionHeartbeat(payload) = event.originalEvent { return payload }; return nil
+        }.first)
+        #expect(events.allSatisfy { $0.isReplay })
+
+        var receiver = SessionState()
+        receiver.apply(start.originalEvent)
+        var existing = try #require(receiver.session(id: id))
+        existing.isHookManaged = monitoring != "process"
+        existing.isSessionEnded = monitoring == "ended"
+        existing.isProcessAlive = false
+        existing.attachmentState = .detached
+        existing.processNotSeenCount = 7
+        existing.lastHeartbeatAt = heartbeat.timestamp.addingTimeInterval(1)
+        existing.heartbeatReconnectStartedAt = heartbeat.timestamp.addingTimeInterval(2)
+        receiver = SessionState(sessions: [existing])
+        for event in events { receiver.apply(event) }
+        let restored = try #require(receiver.session(id: id))
+        #expect(restored.isHookManaged == existing.isHookManaged)
+        #expect(restored.isSessionEnded == existing.isSessionEnded)
+        #expect(!restored.isProcessAlive)
+        #expect(restored.attachmentState == .detached)
+        #expect(restored.processNotSeenCount == 7)
+        #expect(restored.lastHeartbeatAt == existing.lastHeartbeatAt)
+        #expect(restored.heartbeatReconnectStartedAt == existing.heartbeatReconnectStartedAt)
+        #expect(restored.isVisibleInIsland == existing.isVisibleInIsland)
+
+        var empty = SessionState()
+        for event in events { empty.apply(event) }
+        let recovered = try #require(empty.session(id: id))
+        #expect(recovered.title == existing.title)
+        #expect(!recovered.isProcessAlive)
+        #expect(recovered.attachmentState == .stale)
+        #expect(recovered.lastHeartbeatAt == heartbeat.timestamp)
+    }
+
     @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"])
     func disconnectedRequestReplayPreservesCleanupDetails(kind: String) throws {
         let url = BridgeSocketLocation.uniqueTestURL()

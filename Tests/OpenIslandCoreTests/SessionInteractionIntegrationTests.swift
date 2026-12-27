@@ -6,6 +6,67 @@ import Testing
 /// Exercises live request resolution without registration catch-up. These
 /// contracts must hold before the separate bridge transport fix is installed.
 struct SessionInteractionIntegrationTests {
+    @Test(arguments: [false, true], [false, true])
+    func permissionWithoutHelperPublishesCleanup(isPlaceholder: Bool, approved: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connect(to: url)
+        defer { close(observer) }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        _ = try readUntil(from: observer) { if case .response = $0 { return true }; return false }
+
+        let id = "permission-without-helper"
+        let timestamp = Date(timeIntervalSince1970: 10_000)
+        var receiver = SessionState(sessions: [AgentSession(
+            id: id, title: "Approval", tool: isPlaceholder ? .codex : .hermes,
+            phase: .running, summary: "Working", updatedAt: timestamp
+        )])
+        let permission: AgentEvent
+        if isPlaceholder {
+            let status = try JSONDecoder().decode(CodexThreadStatus.self, from: Data("""
+            {"type":"active","activeFlags":["waitingOnApproval"]}
+            """.utf8))
+            permission = try #require(CodexAppServerStatusReducer.events(
+                threadID: id, status: status, session: receiver.session(id: id), at: timestamp
+            ).first)
+        } else {
+            let payload = HermesHookPayload(hookEventName: .preApprovalRequest, sessionID: id, cwd: "/tmp")
+            permission = .permissionRequested(PermissionRequested(
+                sessionID: id, request: try #require(payload.hitlPermissionRequest), timestamp: timestamp
+            ))
+        }
+        receiver.apply(permission)
+        let pending = try #require(receiver.session(id: id))
+        let relay = WatchNotificationRelay(eventSink: { _ in })
+        relay.notifyEvent(permission, session: pending)
+        #expect(relay.pendingRequestCountForTests(sessionID: id) == 1)
+        // AppModel retains this identity while dispatching the command.
+        server.updateStateSnapshot(receiver)
+        let resolution: PermissionResolution = approved ? .allowOnce() : .deny(message: nil, interrupt: false)
+        #expect(try BridgeCommandClient(socketURL: url).send(
+            .resolvePermission(sessionID: id, resolution: resolution), timeout: 5
+        ) == .acknowledged)
+        let envelopes = try readUntil(from: observer) {
+            if case .event(.actionableStateResolved) = $0 { return true }; return false
+        }
+        let event = try #require(envelopes.compactMap { envelope -> AgentEvent? in
+            if case let .event(event) = envelope { return event }; return nil
+        }.last)
+        guard case let .actionableStateResolved(cleanup) = event else {
+            Issue.record("Expected permission cleanup")
+            return
+        }
+        #expect(cleanup.resolvedRequestID == pending.actionableRequestID)
+        #expect(cleanup.resolvedRequestIssuedAt == pending.actionableRequestAt)
+        receiver.apply(event)
+        relay.notifyEvent(event, session: receiver.session(id: id))
+        #expect(receiver.session(id: id)?.actionableRequestID == nil)
+        #expect(receiver.session(id: id)?.summary == "Permission request is no longer active.")
+        #expect(relay.pendingRequestCountForTests(sessionID: id) == 0)
+    }
+
     @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"], [false, true])
     func liveResolutionRetainsRequestIdentityAfterSnapshotLoss(kind: String, disconnected: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
