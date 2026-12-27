@@ -80,6 +80,10 @@ presentation without claiming fresh process liveness. Heartbeat timestamps never
 move backward; replayed heartbeats do not reset process counters or reconnect grace.
 The app and its in-process bridge share this event schema. Command helpers keep
 their existing request/response protocol.
+Registration catch-up omits obsolete blocking controls. Their correlated cleanup
+is replayed as a running activity transition, so receivers that connected before
+the request still apply the disconnect summary and timestamps. Existing receivers
+retain the same request-identity and lifecycle freshness checks.
 
 Resolution events carry the UUID and issue time of the permission or question
 they finish. Approvals and answers clear that action; denials complete it.

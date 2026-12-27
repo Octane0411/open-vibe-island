@@ -25,6 +25,54 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test
+    func replayedDisconnectDoesNotResumeAnAlreadyCompletedSession() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let helper = try connectRawClient(to: url)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(.processCodexHook(CodexHookPayload(
+            cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+            permissionMode: .default, sessionID: "completed-before-disconnect", transcriptPath: nil
+        )))), to: helper)
+        let deadline = Date.now.addingTimeInterval(5)
+        while server.sessionStateSnapshotForTests().session(id: "completed-before-disconnect")?.actionableRequestID == nil,
+              Date.now < deadline { usleep(1_000) }
+        let pending = try #require(server.sessionStateSnapshotForTests().session(id: "completed-before-disconnect"))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let monitor = try connectRawClient(to: url)
+        defer { close(monitor) }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: monitor)
+        _ = try readThroughResponse(from: monitor)
+        var completed = pending
+        completed.phase = .completed
+        completed.permissionRequest = nil
+        completed.actionableRequestAt = nil
+        completed.summary = "Already completed"
+        completed.updatedAt = .now
+        completed.lastCompletionAt = completed.updatedAt
+        server.updateStateSnapshot(SessionState(sessions: [completed]))
+        #expect(server.sessionStateSnapshotForTests().session(id: completed.id) == completed)
+        #expect(shutdown(helper, SHUT_RDWR) == 0)
+        _ = try readThroughEnvelope(from: monitor) {
+            if case .event(.actionableStateResolved) = $0 { return true }
+            return false
+        }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let replay = try readThroughResponse(from: observer)
+        for initial in [[], [completed]] {
+            var receiver = SessionState(sessions: initial)
+            for envelope in replay {
+                if case let .event(event) = envelope { receiver.apply(event) }
+            }
+            #expect(receiver.session(id: completed.id) == completed)
+        }
+    }
+
     @Test(arguments: [PiAgentVariant.pi, .ohMyPi])
     func registrationReplayReopensResumedSessionForLiveHeartbeats(agent: PiAgentVariant) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
@@ -144,12 +192,18 @@ struct BridgeSlowClientTests {
         #expect(recovered.lastHeartbeatAt == heartbeat.timestamp)
     }
 
-    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"])
-    func disconnectedRequestReplayPreservesCleanupDetails(kind: String) throws {
+    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"], [false, true])
+    func disconnectedRequestReplayPreservesCleanupDetails(kind: String, connectsBeforeRequest: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
         let server = BridgeServer(socketURL: url)
         try server.start()
         defer { server.stop() }
+        var observer: Int32 = -1
+        defer { if observer != -1 { close(observer) } }
+        if connectsBeforeRequest {
+            observer = try connectRawClient(to: url)
+            _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        }
         let id = "disconnect-baseline"
         let hook: BridgeCommand
         if kind == "codex-permission" {
@@ -186,11 +240,12 @@ struct BridgeSlowClientTests {
         let requestID = try #require(pending.actionableRequestID)
         #expect(pending.phase == (kind.hasSuffix("question") ? .waitingForAnswer : .waitingForApproval))
 
-        // Connect after the request so catch-up must restore a baseline, then
-        // disconnect the helper before this observer registers.
-        let observer = try connectRawClient(to: url)
-        defer { close(observer) }
-        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        // Exercise both an already-pending baseline and a request that is
+        // skipped from the backlog before its disconnect cleanup is replayed.
+        if !connectsBeforeRequest {
+            observer = try connectRawClient(to: url)
+            _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        }
         #expect(shutdown(helper, SHUT_RDWR) == 0)
         while server.sessionStateSnapshotForTests().session(id: id)?.actionableRequestID != nil,
               Date.now < deadline { usleep(1_000) }
@@ -202,11 +257,18 @@ struct BridgeSlowClientTests {
         }
         let cleanup = try #require(events.compactMap { event -> ActionableStateResolved? in
             if case let .actionableStateResolved(payload) = event.originalEvent { return payload }
+            if case let .activityUpdated(payload) = event.originalEvent, payload.resolvedRequestID != nil {
+                return ActionableStateResolved(sessionID: payload.sessionID, summary: payload.summary,
+                                               timestamp: payload.timestamp, resolvedRequestID: payload.resolvedRequestID,
+                                               resolvedRequestIssuedAt: payload.resolvedRequestIssuedAt)
+            }
             return nil
         }.first)
         #expect(cleanup.resolvedRequestID == requestID)
         #expect(cleanup.summary == (kind.hasPrefix("opencode") ? "Plugin process disconnected." : "Hook process disconnected."))
-        for initial in [[], [pending]] {
+        let previouslyCompleted = AgentSession(id: id, title: pending.title, tool: pending.tool,
+                                              phase: .completed, summary: "Earlier turn", updatedAt: pending.updatedAt.addingTimeInterval(-10))
+        for initial in [[], [pending], [previouslyCompleted]] {
             var receiver = SessionState(sessions: initial)
             for event in events {
                 // Obsolete controls must never become actionable on an empty receiver.

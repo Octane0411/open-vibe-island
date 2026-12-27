@@ -6,6 +6,7 @@ public final class BridgeServer: @unchecked Sendable {
     private struct RegistrationEvent {
         let event: AgentEvent
         var isBlocking = false
+        var resumesAfterOmittedRequest = false
     }
 
     private struct RegistrationBaseline {
@@ -4142,6 +4143,17 @@ public final class BridgeServer: @unchecked Sendable {
                     payload.jumpTarget = replayTarget(payload.jumpTarget, snapshot: snapshotTarget)
                 }
                 event = .hermesSessionMetadataUpdated(payload)
+            case let .actionableStateResolved(payload):
+                if entry.resumesAfterOmittedRequest,
+                   let requestID = payload.resolvedRequestID, blockingRequestIDs.contains(requestID) {
+                    // The blocking request is omitted from replay. Receivers
+                    // that never saw it still need its resolved running state.
+                    event = .activityUpdated(SessionActivityUpdated(
+                        sessionID: payload.sessionID, summary: payload.summary, phase: .running,
+                        timestamp: payload.timestamp, resolvedRequestID: requestID,
+                        resolvedRequestIssuedAt: payload.resolvedRequestIssuedAt
+                    ))
+                }
             default: break
             }
             send(.event(.replayed(event)), to: clientID)
@@ -4265,7 +4277,14 @@ public final class BridgeServer: @unchecked Sendable {
                     removeClient(id)
                     continue
                 }
-                clients[id]?.registrationEvents.append(RegistrationEvent(event: event))
+                var entry = RegistrationEvent(event: event)
+                if case .actionableStateResolved = event, let baseline,
+                   baseline.phase.requiresAttention,
+                   SessionState(sessions: [baseline]).accepts(event),
+                   localState.session(id: sessionID)?.phase == .running {
+                    entry.resumesAfterOmittedRequest = true
+                }
+                clients[id]?.registrationEvents.append(entry)
                 clients[id]?.registrationBytes += data.count + baselineBytes
                 if let savedBaseline {
                     clients[id]?.registrationBaselines[sessionID] = RegistrationBaseline(
