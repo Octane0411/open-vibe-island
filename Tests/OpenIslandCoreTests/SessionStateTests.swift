@@ -1269,7 +1269,8 @@ struct SessionStateTests {
         try await observer.send(
             .answerQuestion(
                 sessionID: "opencode-question-1",
-                response: QuestionPromptResponse(answer: "Inline choices")
+                response: QuestionPromptResponse(answer: "Inline choices"),
+                requestID: questionEvent.questionPrompt?.id
             )
         )
 
@@ -1398,10 +1399,12 @@ struct SessionStateTests {
         #expect(startedEvent.isSessionStarted)
         #expect(permissionEvent.isPermissionRequested)
 
+        guard case let .permissionRequested(permission) = permissionEvent else { return }
         try await observer.send(
             .resolvePermission(
                 sessionID: "codex-session-1",
-                resolution: .deny(message: "Use the project cleanup script instead.")
+                resolution: .deny(message: "Use the project cleanup script instead."),
+                requestID: permission.request.id
             )
         )
 
@@ -1450,7 +1453,7 @@ struct SessionStateTests {
         #expect(permission.request.toolName == "apply_patch")
         #expect(permission.request.toolUseID == "tool-use-1")
 
-        try await observer.send(.resolvePermission(sessionID: "codex-permission-allow", resolution: .allowOnce()))
+        try await observer.send(.resolvePermission(sessionID: "codex-permission-allow", resolution: .allowOnce(), requestID: permission.request.id))
 
         let activityEvent = try await nextEvent(from: &iterator)
         let response = try await responseTask
@@ -1504,7 +1507,8 @@ struct SessionStateTests {
         try await observer.send(
             .resolvePermission(
                 sessionID: "codex-permission-deny",
-                resolution: .deny(message: "Use the project cleanup script instead.")
+                resolution: .deny(message: "Use the project cleanup script instead."),
+                requestID: permission.request.id
             )
         )
 
@@ -1559,7 +1563,8 @@ struct SessionStateTests {
         #expect(startedEvent.isSessionStarted)
         #expect(permissionEvent.isPermissionRequested)
 
-        try await observer.send(.resolvePermission(sessionID: "codex-session-no-ask", resolution: .allowOnce()))
+        guard case let .permissionRequested(permission) = permissionEvent else { return }
+        try await observer.send(.resolvePermission(sessionID: "codex-session-no-ask", resolution: .allowOnce(), requestID: permission.request.id))
 
         let activityEvent = try await nextEvent(from: &iterator)
         let response = try await responseTask

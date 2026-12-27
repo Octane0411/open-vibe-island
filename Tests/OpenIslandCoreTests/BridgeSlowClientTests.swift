@@ -360,7 +360,7 @@ struct BridgeSlowClientTests {
         _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
         let prompt = QuestionPrompt(title: "Old question", options: ["Yes"])
         _ = try helper.send(.requestQuestion(sessionID: "history", prompt: prompt))
-        _ = try helper.send(.answerQuestion(sessionID: "history", response: QuestionPromptResponse(answer: "Yes")))
+        _ = try helper.send(.answerQuestion(sessionID: "history", response: QuestionPromptResponse(answer: "Yes"), requestID: prompt.id))
         let session = try #require(server.sessionStateSnapshotForTests().session(id: "history"))
         var dismissed = SessionState(sessions: [session])
         dismissed.dismissSession(id: session.id)
@@ -437,7 +437,7 @@ struct BridgeSlowClientTests {
         let client = BridgeCommandClient(socketURL: url)
 
         // A misrouted answer must not consume a pending permission.
-        #expect(try client.send(.answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Wrong command"))) == .acknowledged)
+        #expect(try client.send(.answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Wrong command"), requestID: requestID)) == .acknowledged)
         #expect(server.sessionStateSnapshotForTests().session(id: id)?.permissionRequest?.id == requestID)
         server.updateStateSnapshot(SessionState(sessions: hasStaleAction ? [stale] : []))
         if outcome == "disconnect" {
@@ -446,7 +446,7 @@ struct BridgeSlowClientTests {
                   Date.now < deadline { usleep(1_000) }
         } else {
             #expect(try client.send(.resolvePermission(
-                sessionID: id, resolution: outcome == "deny" ? .deny(message: nil, interrupt: false) : .allowOnce()
+                sessionID: id, resolution: outcome == "deny" ? .deny(message: nil, interrupt: false) : .allowOnce(), requestID: requestID
             )) == .acknowledged)
             _ = try readThroughResponse(from: helper)
         }
@@ -530,7 +530,7 @@ struct BridgeSlowClientTests {
         defer { close(observer) }
         _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
         _ = try BridgeCommandClient(socketURL: url).send(.resolvePermission(
-            sessionID: "late-context", resolution: .allowOnce()
+            sessionID: "late-context", resolution: .allowOnce(), requestID: nil
         ))
         var snapshot = SessionState()
         snapshot.apply(.sessionStarted(SessionStarted(
@@ -1071,8 +1071,8 @@ struct BridgeSlowClientTests {
         let resolution: BridgeCommand = isQuestion
             ? .answerQuestion(sessionID: sessionID, response: QuestionPromptResponse(
                 answers: ["Which environment?": "Staging"]
-            ))
-            : .resolvePermission(sessionID: sessionID, resolution: .allowOnce())
+            ), requestID: session.questionPrompt?.id)
+            : .resolvePermission(sessionID: sessionID, resolution: .allowOnce(), requestID: session.permissionRequest?.id)
         let baselineObserver = try connectRawClient(to: socketURL)
         defer { close(baselineObserver) }
         _ = try readThroughEnvelope(from: baselineObserver) {

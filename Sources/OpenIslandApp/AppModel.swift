@@ -554,16 +554,17 @@ final class AppModel {
 
     /// Wire up resolution callbacks so Watch/iPhone actions flow back to the bridge.
     private func setupWatchRelayCallbacks(_ relay: WatchNotificationRelay) {
-        relay.onResolvePermission = { [weak self] sessionID, approved in
+        relay.onResolvePermission = { [weak self] sessionID, requestID, approved in
             Task { @MainActor [weak self] in
-                self?.approvePermission(for: sessionID, approved: approved)
+                self?.approvePermission(for: sessionID, requestID: requestID, approved: approved)
             }
         }
 
-        relay.onAnswerQuestion = { [weak self] sessionID, answer in
+        relay.onAnswerQuestion = { [weak self] sessionID, requestID, answer in
             Task { @MainActor [weak self] in
                 self?.answerQuestion(
                     for: sessionID,
+                    requestID: requestID,
                     answer: QuestionPromptResponse(answer: answer)
                 )
             }
@@ -1406,7 +1407,7 @@ final class AppModel {
         }
 
         send(
-            .resolvePermission(sessionID: session.id, resolution: permissionResolution(for: approved)),
+            .resolvePermission(sessionID: session.id, resolution: permissionResolution(for: approved), requestID: session.permissionRequest?.id),
             userMessage: approved
                 ? "Approving permission for \(session.title)."
                 : "Denying permission for \(session.title)."
@@ -1419,7 +1420,7 @@ final class AppModel {
         }
 
         send(
-            .answerQuestion(sessionID: session.id, response: QuestionPromptResponse(answer: answer)),
+            .answerQuestion(sessionID: session.id, response: QuestionPromptResponse(answer: answer), requestID: session.questionPrompt?.id),
             userMessage: "Sending answer \"\(answer)\" for \(session.title)."
         )
     }
@@ -1476,7 +1477,7 @@ final class AppModel {
     }
 
     @discardableResult
-    func approvePermission(for sessionID: String, approved: Bool) -> Task<Void, Never>? {
+    func approvePermission(for sessionID: String, requestID: UUID?, approved: Bool) -> Task<Void, Never>? {
         guard let session = state.session(id: sessionID) else {
             return nil
         }
@@ -1486,7 +1487,7 @@ final class AppModel {
         // including requests without a retained helper and failed sends.
 
         return send(
-            .resolvePermission(sessionID: session.id, resolution: resolution),
+            .resolvePermission(sessionID: session.id, resolution: resolution, requestID: requestID),
             userMessage: approved
                 ? "Approving permission for \(session.title)."
                 : "Denying permission for \(session.title)."
@@ -1494,7 +1495,7 @@ final class AppModel {
     }
 
     @discardableResult
-    func approvePermission(for sessionID: String, action: ApprovalAction) -> Task<Void, Never>? {
+    func approvePermission(for sessionID: String, requestID: UUID?, action: ApprovalAction) -> Task<Void, Never>? {
         guard let session = state.session(id: sessionID) else {
             return nil
         }
@@ -1517,7 +1518,7 @@ final class AppModel {
         // As with the Boolean approval entry point, the bridge owns cleanup.
 
         return send(
-            .resolvePermission(sessionID: session.id, resolution: resolution),
+            .resolvePermission(sessionID: session.id, resolution: resolution, requestID: requestID),
             userMessage: message
         )
     }
@@ -1533,10 +1534,11 @@ final class AppModel {
     }
 
     @discardableResult
-    func answerQuestion(for sessionID: String, answer: QuestionPromptResponse) -> Task<Void, Never>? {
+    func answerQuestion(for sessionID: String, requestID: UUID?, answer: QuestionPromptResponse) -> Task<Void, Never>? {
         guard let session = state.session(id: sessionID) else {
             return nil
         }
+        guard let requestID, requestID == session.questionPrompt?.id else { return nil }
         if session.tool == .antigravity {
             // Antigravity hooks are fire-and-forget and cannot deliver answers back.
             jumpToSession(session)
@@ -1547,7 +1549,7 @@ final class AppModel {
         // Keep it until that event arrives, including when sending fails.
 
         return send(
-            .answerQuestion(sessionID: session.id, response: answer),
+            .answerQuestion(sessionID: session.id, response: answer, requestID: requestID),
             userMessage: "Sending answer for \(session.title)."
         )
     }
@@ -1576,12 +1578,14 @@ final class AppModel {
         let sessionID: String
         let requestID: UUID?
         switch command {
-        case let .resolvePermission(id, _):
+        case let .resolvePermission(id, _, expectedID):
             sessionID = id
-            requestID = state.session(id: id)?.permissionRequest?.id
-        case let .answerQuestion(id, _):
+            guard expectedID == state.session(id: id)?.permissionRequest?.id else { return nil }
+            requestID = expectedID
+        case let .answerQuestion(id, _, expectedID):
             sessionID = id
-            requestID = state.session(id: id)?.questionPrompt?.id
+            guard expectedID == state.session(id: id)?.questionPrompt?.id else { return nil }
+            requestID = expectedID
         default:
             return nil
         }
