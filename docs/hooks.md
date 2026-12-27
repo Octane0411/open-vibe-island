@@ -17,6 +17,8 @@ flowchart LR
 ```
 Blocking hook sources receive a `BridgeResponse` through `OpenIslandHooks` stdout. Pi-family extension events do not block the agent.
 
+## Observer registration and output
+
 Bridge events go only to clients registered as observers. Hook helpers receive
 the bridge greeting and their own response. On first registration, an observer
 receives session context and any pending blocking permission or question requests
@@ -29,65 +31,11 @@ requests never replace those actions. Retained context preserves populated
 metadata and resolved jump targets; snapshots fill missing context and supply
 discovery-repaired targets without replacing retained fields with nil.
 
-Observer catch-up uses `sessionContextRestored` to supply missing context. It is
-not a lifecycle start: existing sessions keep their requests, phase, display timestamps,
-attachment and liveness decisions. Absent sessions receive the retained baseline,
-including runtime flags carried explicitly by the transport payload. Restoration
-does not trigger process-alive marking, start notifications or Watch events.
-Replayed events do not trigger attachment or process-alive marking in app
-monitoring. Accepted events still update session state, and live bridge events
-retain their monitoring updates.
 Only real session starts or supplied restoration context count as initialized;
 an event without a baseline cannot suppress a later baseline or pending fallback.
-The app and its in-process bridge share this event schema. Command helpers keep
-their existing request/response protocol.
-
-Resolution events carry the UUID and issue time of the permission or question
-they finish. Approvals and answers clear that action; denials complete it.
-Cleanup after helper disconnect or terminal-side handling uses the same
-correlation. A receiver holding a superseded older action also advances, while
-a different newer action is protected. Request issue times remain separate from
-activity clocks, which context restoration can advance. Pending hook context
-supplies the resolution baseline when an app snapshot is missing or predates
-the pending action. The server does not emit an uncorrelated cleanup event when
-it cannot identify an action to clear.
 Replay baselines remove obsolete blocking controls but retain their waiting
 phase until queued cleanup applies the resolved summary and timestamps. Empty
 receivers and receivers already holding the request receive the same cleanup.
-
-Answering a question keeps its state until the bridge emits the resolution.
-This preserves the question identity in app snapshots and leaves the action
-available if sending fails. Codex app-server waiting flags preserve existing
-requests. Repeated waiting flags keep a status placeholder's identity; a changed
-waiting kind resolves and replaces it. Resumed status or a new turn can clear
-placeholders, but those signals cannot clear a hook-owned request.
-Placeholder provenance travels with the request. A fresh hook resolution can
-clear a placeholder even if the app missed the original hook request, while
-the usual lifecycle checks still reject resolutions from an earlier turn.
-Older payloads without the placeholder marker retain normal request protection.
-
-Sessions and the Codex, Claude, OpenCode, Cursor and Pi registry records persist
-separate activity and completion timestamps as numeric epoch seconds. This
-preserves subsecond ordering even when a registry uses ISO display dates. Old
-records without lifecycle clocks still decode using their display timestamp.
-Metadata updates do not advance these lifecycle clocks. Restoration can advance the known
-activity time without replacing the displayed phase, allowing a missed turn's
-completion to notify an app that still displays the previous completed turn.
-Duplicate completions do not repeat island or Watch notifications. Historical
-events are explicitly wrapped as `replayed`; their requests, metadata and jump
-targets cannot replace newer lifecycle state. Current pending requests are sent
-unwrapped and remain authoritative during registration catch-up. Codex rollout
-metadata is explicitly source-tagged: its timestamps come from the transcript,
-while app-server completion timestamps describe delivery. A delayed rollout
-reply can update content after that completion without moving the display
-timestamp backward or repeating the completion notification. Other sources
-retain lifecycle freshness checks, as does historical replay.
-
-The Watch relay tracks completion delivery separately from the app's displayed
-phase. A local denial or app-server completion cannot suppress the first Watch
-completion. A delayed completion for the current turn may notify without
-replacing newer local state; earlier turns and dismissed sessions are excluded.
-Accepted resolution events also retire the corresponding Watch requests.
 
 Connections retain events between acceptance and their first command. Observer
 registration delivers this backlog in order before its acknowledgement; command
@@ -110,6 +58,63 @@ including time already spent writing. Receiving a greeting or an event does not
 renew that timeout.
 Command writes use nonblocking sockets and deadline-bounded readiness waits, so
 a slowly draining peer cannot extend a write beyond the command budget.
+
+## Session event ordering
+
+The `sessionContextRestored` event supplies missing context. It is
+not a lifecycle start: existing sessions keep their requests, phase, display timestamps,
+attachment and liveness decisions. Absent sessions receive the retained baseline,
+including runtime flags carried explicitly by the transport payload. Restoration
+does not trigger process-alive marking, start notifications or Watch events.
+Replayed events do not trigger attachment or process-alive marking in app
+monitoring. Accepted events still update session state, and live bridge events
+retain their monitoring updates.
+The app and its in-process bridge share this event schema. Command helpers keep
+their existing request/response protocol.
+
+Resolution events carry the UUID and issue time of the permission or question
+they finish. Approvals and answers clear that action; denials complete it.
+Cleanup after helper disconnect or terminal-side handling uses the same
+correlation. A receiver holding a superseded older action also advances, while
+a different newer action is protected. Request issue times remain separate from
+activity clocks, which context restoration can advance. Pending hook context
+supplies the resolution baseline when an app snapshot is missing or predates
+the pending action. The server does not emit an uncorrelated cleanup event when
+it cannot identify an action to clear.
+
+Answering a question keeps its state until the bridge emits the resolution.
+This preserves the question identity in app snapshots and leaves the action
+available if sending fails. Codex app-server waiting flags preserve existing
+requests. Repeated waiting flags keep a status placeholder's identity; a changed
+waiting kind resolves and replaces it. Resumed status or a new turn can clear
+placeholders, but those signals cannot clear a hook-owned request.
+Placeholder provenance travels with the request. A fresh hook resolution can
+clear a placeholder even if the app missed the original hook request, while
+the usual lifecycle checks still reject resolutions from an earlier turn.
+Older payloads without the placeholder marker retain normal request protection.
+
+Sessions and the Codex, Claude, OpenCode, Cursor and Pi registry records persist
+separate activity and completion timestamps as numeric epoch seconds. This
+preserves subsecond ordering even when a registry uses ISO display dates. Old
+records without lifecycle clocks still decode using their display timestamp.
+Metadata updates do not advance these lifecycle clocks. Restoration can advance the known
+activity time without replacing the displayed phase, allowing a missed turn's
+completion to notify an app that still displays the previous completed turn.
+Duplicate completions do not repeat island or Watch notifications. Historical
+events are explicitly wrapped as `replayed`; their requests, metadata and jump
+targets cannot replace newer lifecycle state. Current pending requests use
+unwrapped events and remain authoritative. Codex rollout
+metadata is explicitly source-tagged: its timestamps come from the transcript,
+while app-server completion timestamps describe delivery. A delayed rollout
+reply can update content after that completion without moving the display
+timestamp backward or repeating the completion notification. Other sources
+retain lifecycle freshness checks, as does historical replay.
+
+The Watch relay tracks completion delivery separately from the app's displayed
+phase. A local denial or app-server completion cannot suppress the first Watch
+completion. A delayed completion for the current turn may notify without
+replacing newer local state; earlier turns and dismissed sessions are excluded.
+Accepted resolution events also retire the corresponding Watch requests.
 
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 
