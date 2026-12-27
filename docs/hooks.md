@@ -31,7 +31,7 @@ metadata and resolved jump targets; snapshots fill missing context and supply
 discovery-repaired targets without replacing retained fields with nil.
 
 Observer catch-up uses `sessionContextRestored` to supply missing context. It is
-not a lifecycle start: existing sessions keep their requests, phase, timestamps,
+not a lifecycle start: existing sessions keep their requests, phase, display timestamps,
 attachment and liveness decisions. Absent sessions receive the retained baseline,
 including runtime flags carried explicitly by the transport payload. Restoration
 does not trigger process-alive marking, start notifications or Watch events.
@@ -39,6 +39,23 @@ Only real session starts or supplied restoration context count as initialized;
 an event without a baseline cannot suppress a later baseline or pending fallback.
 The app and its in-process bridge share this event schema. Command helpers keep
 their existing request/response protocol.
+
+Resolution events carry the UUID of the permission or question they finish.
+Approvals and answers clear that matching action; denials complete it. Cleanup
+after helper disconnect or terminal-side handling uses the same correlation.
+A resolution for a different current action is ignored before state changes or
+notification side effects. Pending hook context also supplies the resolution
+baseline when an app snapshot has removed the session. The server does not emit
+an uncorrelated cleanup event when it cannot identify an action to clear.
+
+Sessions persist separate activity and completion timestamps as numeric epoch
+seconds, preserving subsecond ordering even when a registry uses ISO display
+dates. Metadata updates do not advance these lifecycle clocks. Restoration can advance the known
+activity time without replacing the displayed phase, allowing a missed turn's
+completion to notify an app that still displays the previous completed turn.
+Duplicate completions do not repeat island or Watch notifications. Lifecycle,
+metadata and target events older than the observed activity or completion are ignored; current
+pending requests remain authoritative during registration catch-up.
 
 Connections retain events between acceptance and their first command. Observer
 registration delivers this backlog in order before its acknowledgement; command

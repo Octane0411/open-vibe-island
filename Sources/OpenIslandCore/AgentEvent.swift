@@ -113,19 +113,23 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
     public var phase: SessionPhase
     public var timestamp: Date
     public var antigravityMetadata: AntigravitySessionMetadata?
+    /// Set only when this event finishes a specific permission or question.
+    public var resolvedRequestID: UUID?
 
     public init(
         sessionID: String,
         summary: String,
         phase: SessionPhase,
         timestamp: Date,
-        antigravityMetadata: AntigravitySessionMetadata? = nil
+        antigravityMetadata: AntigravitySessionMetadata? = nil,
+        resolvedRequestID: UUID? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
         self.phase = phase
         self.timestamp = timestamp
         self.antigravityMetadata = antigravityMetadata
+        self.resolvedRequestID = resolvedRequestID
     }
 }
 
@@ -172,6 +176,7 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
     /// running and waiting for the next user prompt.
     public var isSessionEnd: Bool?
     public var antigravityMetadata: AntigravitySessionMetadata?
+    public var resolvedRequestID: UUID?
 
     public init(
         sessionID: String,
@@ -179,7 +184,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         timestamp: Date,
         isInterrupt: Bool? = nil,
         isSessionEnd: Bool? = nil,
-        antigravityMetadata: AntigravitySessionMetadata? = nil
+        antigravityMetadata: AntigravitySessionMetadata? = nil,
+        resolvedRequestID: UUID? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -187,6 +193,7 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         self.isInterrupt = isInterrupt
         self.isSessionEnd = isSessionEnd
         self.antigravityMetadata = antigravityMetadata
+        self.resolvedRequestID = resolvedRequestID
     }
 }
 
@@ -341,15 +348,18 @@ public struct ActionableStateResolved: Equatable, Codable, Sendable {
     public var sessionID: String
     public var summary: String
     public var timestamp: Date
+    public var resolvedRequestID: UUID?
 
     public init(
         sessionID: String,
         summary: String,
-        timestamp: Date
+        timestamp: Date,
+        resolvedRequestID: UUID? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
         self.timestamp = timestamp
+        self.resolvedRequestID = resolvedRequestID
     }
 }
 

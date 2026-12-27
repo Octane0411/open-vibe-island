@@ -26,6 +26,83 @@ import Testing
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
 
+    @Test(arguments: [AgentTool.codex, .claudeCode, .openCode], ["allow", "deny", "disconnect"])
+    func permissionResolutionReplaysForExistingReceiver(tool: AgentTool, outcome: String) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let id = "resolution-matrix"
+        let hook: BridgeCommand
+        switch tool {
+        case .codex:
+            hook = .processCodexHook(CodexHookPayload(
+                cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+                permissionMode: .default, sessionID: id, transcriptPath: nil
+            ))
+        case .openCode:
+            hook = .processOpenCodeHook(OpenCodeHookPayload(
+                hookEventName: .permissionRequest, sessionID: id, cwd: "/tmp", toolName: "Bash"
+            ))
+        default:
+            hook = .processClaudeHook(ClaudeHookPayload(
+                cwd: "/tmp", hookEventName: .permissionRequest, sessionID: id,
+                toolName: "Bash", toolInput: .object(["command": .string("pwd")])
+            ))
+        }
+        let helper = try connectRawClient(to: url)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(hook)), to: helper)
+        let deadline = Date.now.addingTimeInterval(5)
+        while server.sessionStateSnapshotForTests().session(id: id)?.permissionRequest == nil,
+              Date.now < deadline { usleep(1_000) }
+        let pending = try #require(server.sessionStateSnapshotForTests().session(id: id))
+        let requestID = try #require(pending.permissionRequest?.id)
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let client = BridgeCommandClient(socketURL: url)
+
+        // A misrouted answer must not consume a pending permission.
+        #expect(try client.send(.answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Wrong command"))) == .acknowledged)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.permissionRequest?.id == requestID)
+        server.updateStateSnapshot(SessionState())
+        if outcome == "disconnect" {
+            #expect(shutdown(helper, SHUT_RDWR) == 0)
+            while server.sessionStateSnapshotForTests().session(id: id)?.phase != .running,
+                  Date.now < deadline { usleep(1_000) }
+        } else {
+            #expect(try client.send(.resolvePermission(
+                sessionID: id, resolution: outcome == "deny" ? .deny(message: nil, interrupt: false) : .allowOnce()
+            )) == .acknowledged)
+            _ = try readThroughResponse(from: helper)
+        }
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.permissionRequest == nil)
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let replay = try readThroughResponse(from: observer)
+        var state = SessionState(sessions: [pending])
+        var resolvedIDs: [UUID] = []
+        for envelope in replay {
+            guard case let .event(event) = envelope else { continue }
+            switch event {
+            case let .activityUpdated(p): if let id = p.resolvedRequestID { resolvedIDs.append(id) }
+            case let .sessionCompleted(p): if let id = p.resolvedRequestID { resolvedIDs.append(id) }
+            case let .actionableStateResolved(p): if let id = p.resolvedRequestID { resolvedIDs.append(id) }
+            default: break
+            }
+            state.apply(event)
+        }
+        #expect(resolvedIDs == [requestID])
+        #expect(state.session(id: id)?.permissionRequest == nil)
+        #expect(state.session(id: id)?.phase == (outcome == "deny" ? .completed : .running))
+        var emptyReceiver = SessionState()
+        for envelope in replay {
+            if case let .event(event) = envelope { emptyReceiver.apply(event) }
+        }
+        #expect(emptyReceiver.session(id: id)?.phase == state.session(id: id)?.phase)
+        #expect(emptyReceiver.session(id: id)?.actionableRequestID == nil)
+    }
+
     @Test(arguments: [false, true])
     func replayDoesNotEraseExistingQuestionOrLiveness(existingReceiver: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
@@ -192,18 +269,34 @@ struct BridgeSlowClientTests {
         )))
         server.updateStateSnapshot(SessionState())
         try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
-        var state = SessionState()
-        for envelope in try readThroughResponse(from: observer) {
-            if case let .event(event) = envelope {
-                if case .sessionCompleted = event {
-                    #expect(state.session(id: "before-connect") != nil)
-                    #expect(state.session(id: "before-connect")?.phase != .completed)
+        let replay = try readThroughResponse(from: observer)
+        let oldCompletion = AgentSession(
+            id: "before-connect", title: "Previous turn", tool: .hermes,
+            phase: .completed, summary: "Already seen", updatedAt: .now.addingTimeInterval(-60)
+        )
+        let newerCompletion = AgentSession(
+            id: oldCompletion.id, title: "Newer turn", tool: .hermes,
+            phase: .completed, summary: "Newer result", updatedAt: .now.addingTimeInterval(60),
+            hermesMetadata: HermesSessionMetadata(lastAssistantMessage: "Newer reply")
+        )
+        for initialSessions in [[], [oldCompletion], [newerCompletion]] {
+            var state = SessionState(sessions: initialSessions)
+            var notifications = 0
+            for _ in 0..<2 {
+                for envelope in replay {
+                    if case let .event(event) = envelope {
+                        if case let .sessionCompleted(payload) = event, state.isNewCompletion(payload) {
+                            notifications += 1
+                        }
+                        state.apply(event)
+                    }
                 }
-                state.apply(event)
             }
+            #expect(notifications == (initialSessions == [newerCompletion] ? 0 : 1))
+            #expect(state.session(id: "before-connect")?.phase == .completed)
+            #expect(state.session(id: "before-connect")?.summary == (initialSessions == [newerCompletion] ? "Newer result" : "Recovered"))
+            #expect(state.session(id: "before-connect")?.hermesMetadata?.lastAssistantMessage == (initialSessions == [newerCompletion] ? "Newer reply" : "Recovered"))
         }
-        #expect(state.session(id: "before-connect")?.phase == .completed)
-        #expect(state.session(id: "before-connect")?.hermesMetadata?.lastAssistantMessage == "Recovered")
     }
 
     @Test
@@ -632,14 +725,17 @@ struct BridgeSlowClientTests {
         // A reconnect after resolution must not resurrect the old card, even
         // if the app has not yet pushed its updated session snapshot.
         try writeAll(registration, to: baselineObserver)
-        var baselineRecovery = SessionState()
-        for envelope in try readThroughResponse(from: baselineObserver) {
-            if case let .event(event) = envelope { baselineRecovery.apply(event) }
+        let baselineReplay = try readThroughResponse(from: baselineObserver)
+        for initialSessions in [[], [expected]] {
+            var baselineRecovery = SessionState(sessions: initialSessions)
+            for envelope in baselineReplay {
+                if case let .event(event) = envelope { baselineRecovery.apply(event) }
+            }
+            let resolved = try #require(baselineRecovery.session(id: sessionID))
+            #expect(resolved.phase == .running)
+            #expect(resolved.permissionRequest == nil)
+            #expect(resolved.questionPrompt == nil)
         }
-        let resolved = try #require(baselineRecovery.session(id: sessionID))
-        #expect(resolved.phase == .running)
-        #expect(resolved.permissionRequest == nil)
-        #expect(resolved.questionPrompt == nil)
         try writeAll(registration, to: resolvedObserver)
         let resolvedReplay = try readThroughResponse(from: resolvedObserver)
         #expect(!resolvedReplay.contains { envelope in

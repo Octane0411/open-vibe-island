@@ -8,6 +8,36 @@ import OpenIslandCore
 struct AppModelSessionListTests {
 
     @Test
+    func completionReplayNotifiesOnceAfterPreviouslyCompletedTurn() {
+        let model = AppModel()
+        model.suppressFrontmostNotifications = false
+        let now = Date.now
+        let previous = AgentSession(
+            id: "replayed-turn", title: "Hermes", tool: .hermes,
+            phase: .completed, summary: "Previous turn", updatedAt: now.addingTimeInterval(-10)
+        )
+        model.state = SessionState(sessions: [previous])
+        let baseline = AgentSession(
+            id: previous.id, title: previous.title, tool: .hermes,
+            phase: .running, summary: "New turn", updatedAt: now.addingTimeInterval(-1)
+        )
+        let context = AgentEvent.sessionContextRestored(SessionContextRestored(session: baseline))
+        let completion = AgentEvent.sessionCompleted(SessionCompleted(
+            sessionID: previous.id, summary: "New result", timestamp: now
+        ))
+        model.applyTrackedEvent(context)
+        #expect(model.state.session(id: previous.id)?.phase == .completed)
+        model.applyTrackedEvent(completion)
+        #expect(model.notchStatus == .opened)
+        #expect(model.notchOpenReason == .notification)
+        #expect(model.islandSurface == .sessionList(actionableSessionID: previous.id))
+        model.notchClose()
+        model.applyTrackedEvent(context)
+        model.applyTrackedEvent(completion)
+        #expect(model.notchStatus == .closed)
+    }
+
+    @Test
     func contextRestorationDoesNotMarkExistingSessionAlive() {
         let model = AppModel()
         var session = AgentSession(

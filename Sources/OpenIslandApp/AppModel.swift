@@ -1578,6 +1578,7 @@ final class AppModel {
         updateLastActionMessage: Bool = true,
         ingress: TrackedEventIngress = .bridge
     ) {
+        guard state.accepts(event) else { return }
         if case .sessionHeartbeat = event {
             state.apply(event)
             return
@@ -1589,19 +1590,11 @@ final class AppModel {
             return
         }
 
-        // Snapshot whether this session was already completed before applying
-        // the event. Used to suppress duplicate/stale completion notifications
-        // (e.g. rollout watcher re-discovering an old completion on startup,
-        // or producing a duplicate sessionCompleted that races with the bridge).
+        // Completion delivery is independent of the displayed phase: a replay
+        // baseline may establish a new turn while retaining the previous card.
         let wasAlreadyCompleted: Bool = {
             guard case let .sessionCompleted(payload) = event else { return false }
-            let previous = state.session(id: payload.sessionID)
-            if previous?.tool == .antigravity,
-               let completedAt = payload.antigravityMetadata?.turn?.completedAt,
-               completedAt != previous?.antigravityMetadata?.turn?.completedAt {
-                return false
-            }
-            return previous?.phase == .completed
+            return !state.isNewCompletion(payload)
         }()
 
         // Guard: don't let rollout events downgrade a session from completed
@@ -1632,7 +1625,7 @@ final class AppModel {
         discovery.scheduleAntigravitySessionPersistence()
 
         // Push relevant events to the Watch/iPhone via the relay
-        if let relay = watchRelay {
+        if let relay = watchRelay, !wasAlreadyCompleted {
             let eventSessionID: String? = {
                 switch event {
                 case let .sessionContextRestored(p): return p.session.id

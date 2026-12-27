@@ -53,7 +53,48 @@ public struct SessionState: Equatable, Sendable {
         return sessionsByID[id]
     }
 
+    /// Reject stale lifecycle changes before either state or UI side effects.
+    public func accepts(_ event: AgentEvent) -> Bool {
+        let id: String
+        let timestamp: Date
+        let resolvedRequestID: UUID?
+        switch event {
+        case let .sessionStarted(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .activityUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
+        case let .sessionCompleted(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
+        case let .actionableStateResolved(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
+        case let .jumpTargetUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .sessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .claudeSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .geminiSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .openCodeSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .cursorSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .piSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        case let .hermesSessionMetadataUpdated(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
+        default: return true
+        }
+        guard let session = sessionsByID[id] else { return true }
+        if let resolvedRequestID, let currentID = session.actionableRequestID,
+           currentID != resolvedRequestID { return false }
+        return timestamp >= (session.lastActivityAt ?? .distantPast)
+            && timestamp >= (session.lastCompletionAt ?? .distantPast)
+    }
+
+    /// A replay baseline can prove that another turn ran without replacing
+    /// the receiver's phase, pending action or process-liveness decisions.
+    public func isNewCompletion(_ payload: SessionCompleted) -> Bool {
+        guard accepts(.sessionCompleted(payload)),
+              let previous = sessionsByID[payload.sessionID] else { return false }
+        if let completedAt = previous.lastCompletionAt, payload.timestamp <= completedAt { return false }
+        if previous.tool == .antigravity,
+           let completedAt = payload.antigravityMetadata?.turn?.completedAt,
+           completedAt != previous.antigravityMetadata?.turn?.completedAt { return true }
+        return previous.phase != .completed
+            || (previous.lastActivityAt ?? .distantPast) > (previous.lastCompletionAt ?? previous.updatedAt)
+    }
+
     public mutating func apply(_ event: AgentEvent) {
+        guard accepts(event) else { return }
         switch event {
         case let .sessionContextRestored(payload):
             let context = payload.session
@@ -82,6 +123,10 @@ public struct SessionState: Equatable, Sendable {
             existing.piMetadata = existing.piMetadata ?? context.piMetadata
             existing.hermesMetadata = existing.hermesMetadata ?? context.hermesMetadata
             existing.antigravityMetadata = existing.antigravityMetadata ?? context.antigravityMetadata
+            if let activityAt = context.lastActivityAt,
+               activityAt > (existing.lastActivityAt ?? .distantPast) {
+                existing.lastActivityAt = activityAt
+            }
             upsert(existing)
         case let .sessionStarted(payload):
             let previous = sessionsByID[payload.sessionID]
@@ -107,6 +152,9 @@ public struct SessionState: Equatable, Sendable {
                 antigravityMetadata: payload.antigravityMetadata?.preserving(previousAntigravity) ?? previousAntigravity
             )
             session.isRemote = payload.isRemote
+            if payload.initialPhase != .completed {
+                session.lastCompletionAt = previous?.lastCompletionAt
+            }
             session.isHookManaged = payload.origin == .live
             // Codex.app sessions use app-level liveness (NSRunningApplication)
             // rather than hook-managed processNotSeenCount polling — flag is
@@ -132,7 +180,8 @@ public struct SessionState: Equatable, Sendable {
             let keepsPendingQuestion = payload.phase == .running
                 && session.phase == .waitingForAnswer
                 && session.questionPrompt != nil
-            let preservesActionableState = keepsPendingApproval || keepsPendingQuestion
+            let preservesActionableState = payload.resolvedRequestID == nil
+                && (keepsPendingApproval || keepsPendingQuestion)
 
             if !preservesActionableState {
                 session.phase = payload.phase
@@ -149,6 +198,10 @@ public struct SessionState: Equatable, Sendable {
                 session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
             }
             session.updatedAt = payload.timestamp
+            if !preservesActionableState {
+                if payload.phase == .completed { session.lastCompletionAt = payload.timestamp }
+                else { session.lastActivityAt = payload.timestamp }
+            }
             upsert(session)
 
         case let .permissionRequested(payload):
@@ -161,6 +214,7 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = payload.request
             session.questionPrompt = nil
             session.updatedAt = payload.timestamp
+            session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             upsert(session)
 
         case let .questionAsked(payload):
@@ -173,6 +227,7 @@ public struct SessionState: Equatable, Sendable {
             session.questionPrompt = payload.prompt
             session.permissionRequest = nil
             session.updatedAt = payload.timestamp
+            session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             upsert(session)
 
         case let .sessionCompleted(payload):
@@ -185,6 +240,7 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = nil
             session.questionPrompt = nil
             session.updatedAt = payload.timestamp
+            session.lastCompletionAt = payload.timestamp
             if payload.isSessionEnd == true {
                 session.isSessionEnded = true
             }
@@ -304,6 +360,7 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = nil
             session.questionPrompt = nil
             session.updatedAt = payload.timestamp
+            session.lastActivityAt = payload.timestamp
             upsert(session)
         }
     }
@@ -321,6 +378,7 @@ public struct SessionState: Equatable, Sendable {
         session.updatedAt = timestamp
 
         if resolution.isApproved {
+            session.lastActivityAt = timestamp
             session.phase = .running
             switch session.tool {
             case .claudeCode, .geminiCLI, .qoder, .qwenCode, .factory, .codebuddy, .kimiCLI, .zcode:
@@ -331,6 +389,7 @@ public struct SessionState: Equatable, Sendable {
                 session.summary = "Permission approved. Agent resumed work."
             }
         } else {
+            session.lastCompletionAt = timestamp
             session.phase = .completed
             switch session.tool {
             case .claudeCode, .geminiCLI, .qoder, .qwenCode, .factory, .codebuddy, .kimiCLI, .zcode:
@@ -356,6 +415,7 @@ public struct SessionState: Equatable, Sendable {
 
         session.questionPrompt = nil
         session.phase = .running
+        session.lastActivityAt = timestamp
         let summary = response.displaySummary
         session.summary = summary.isEmpty ? "Answered the question." : "Answered: \(summary)"
         session.updatedAt = timestamp
@@ -516,6 +576,7 @@ public struct SessionState: Equatable, Sendable {
                     if session.processNotSeenCount >= 2 {
                         session.isSessionEnded = true
                         session.phase = .completed
+                        session.lastCompletionAt = max(session.lastCompletionAt ?? .distantPast, session.lastActivityAt ?? session.updatedAt)
                         changed.insert(id)
                     }
                 }
@@ -570,6 +631,7 @@ public struct SessionState: Equatable, Sendable {
             session.isSessionEnded = true
             session.isProcessAlive = false
             session.phase = .completed
+            session.lastCompletionAt = max(session.lastCompletionAt ?? .distantPast, session.lastActivityAt ?? session.updatedAt)
             session.heartbeatReconnectStartedAt = nil
             upsert(session)
             expired.insert(id)
@@ -586,6 +648,7 @@ public struct SessionState: Equatable, Sendable {
         session.isSessionEnded = true
         session.phase = .completed
         session.updatedAt = .now
+        session.lastCompletionAt = session.updatedAt
         upsert(session)
     }
 

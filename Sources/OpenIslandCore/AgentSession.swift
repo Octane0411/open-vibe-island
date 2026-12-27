@@ -397,6 +397,9 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     public var phase: SessionPhase
     public var summary: String
     public var updatedAt: Date
+    /// Lifecycle clocks are separate from display metadata and liveness updates.
+    public var lastActivityAt: Date?
+    public var lastCompletionAt: Date?
     /// First time this session appeared in local state. Written once and
     /// persisted so the closed-island's right-slot grid can keep a stable
     /// display order regardless of how the panel list is sorted.
@@ -479,6 +482,8 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         self.phase = phase
         self.summary = summary
         self.updatedAt = updatedAt
+        self.lastActivityAt = phase == .completed ? nil : updatedAt
+        self.lastCompletionAt = phase == .completed ? updatedAt : nil
         self.firstSeenAt = firstSeenAt ?? updatedAt
         self.permissionRequest = permissionRequest
         self.questionPrompt = questionPrompt
@@ -502,6 +507,8 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         case phase
         case summary
         case updatedAt
+        case lastActivityAt
+        case lastCompletionAt
         case firstSeenAt
         case permissionRequest
         case questionPrompt
@@ -526,6 +533,12 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         phase = try container.decode(SessionPhase.self, forKey: .phase)
         summary = try container.decode(String.self, forKey: .summary)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lastActivityAt = try container.decodeIfPresent(TimeInterval.self, forKey: .lastActivityAt)
+            .map { Date(timeIntervalSince1970: $0) }
+            ?? (phase == .completed ? nil : updatedAt)
+        lastCompletionAt = try container.decodeIfPresent(TimeInterval.self, forKey: .lastCompletionAt)
+            .map { Date(timeIntervalSince1970: $0) }
+            ?? (phase == .completed ? updatedAt : nil)
         firstSeenAt = try container.decodeIfPresent(Date.self, forKey: .firstSeenAt) ?? updatedAt
         permissionRequest = try container.decodeIfPresent(PermissionRequest.self, forKey: .permissionRequest)
         questionPrompt = try container.decodeIfPresent(QuestionPrompt.self, forKey: .questionPrompt)
@@ -550,6 +563,10 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         try container.encode(phase, forKey: .phase)
         try container.encode(summary, forKey: .summary)
         try container.encode(updatedAt, forKey: .updatedAt)
+        // Registry encoders use second-resolution ISO 8601 for display dates.
+        // Preserve subsecond ordering for lifecycle clocks in every transport.
+        try container.encodeIfPresent(lastActivityAt?.timeIntervalSince1970, forKey: .lastActivityAt)
+        try container.encodeIfPresent(lastCompletionAt?.timeIntervalSince1970, forKey: .lastCompletionAt)
         try container.encode(firstSeenAt, forKey: .firstSeenAt)
         try container.encodeIfPresent(permissionRequest, forKey: .permissionRequest)
         try container.encodeIfPresent(questionPrompt, forKey: .questionPrompt)
@@ -566,6 +583,10 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
 }
 
 public extension AgentSession {
+    var actionableRequestID: UUID? {
+        permissionRequest?.id ?? questionPrompt?.id
+    }
+
     var isDemoSession: Bool {
         origin == .demo
     }
@@ -583,6 +604,7 @@ public extension AgentSession {
         attachmentState = .detached
         if phase != .completed {
             phase = .completed
+            lastCompletionAt = max(lastCompletionAt ?? .distantPast, lastActivityAt ?? updatedAt)
             summary = AntigravityRuntime.disconnectedSummary
             permissionRequest = nil
             questionPrompt = nil
