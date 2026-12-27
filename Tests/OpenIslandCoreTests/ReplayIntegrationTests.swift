@@ -3,7 +3,7 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
-    @Test(arguments: [AgentTool.pi, .ohMyPi], [-1.0, 0.0, 1.0])
+    @Test(arguments: [AgentTool.pi, .ohMyPi], [-1.0, 0.0, 1.0, 12.0])
     func onlyNewerReplayedStartReopensEndedSession(tool: AgentTool, offset: Double) throws {
         let endedAt = Date(timeIntervalSince1970: 20_000)
         var ended = AgentSession(
@@ -21,7 +21,11 @@ struct ReplayIntegrationTests {
             sessionID: ended.id, title: "Resumed", tool: tool, origin: .live,
             initialPhase: .completed, summary: "Ready", timestamp: startAt
         )))
-        var receiver = SessionState(sessions: [ended])
+        let other = AgentSession(
+            id: "other", title: "Other", tool: tool, phase: .completed,
+            summary: "Done", updatedAt: endedAt.addingTimeInterval(5)
+        )
+        var receiver = SessionState(sessions: [ended, other])
         receiver.apply(start)
         let resumed = try #require(receiver.session(id: ended.id))
         let shouldReopen = offset > 0
@@ -30,11 +34,14 @@ struct ReplayIntegrationTests {
         #expect(resumed.attachmentState == .detached)
         #expect(resumed.processNotSeenCount == 7)
         #expect(resumed.lastHeartbeatAt == (shouldReopen ? startAt : ended.lastHeartbeatAt))
+        #expect(resumed.updatedAt == max(ended.updatedAt, startAt))
+        #expect(receiver.sessions.first?.id == ended.id)
+        #expect(resumed.lastCompletionAt == (offset >= 0 ? startAt : endedAt))
 
         // The replayed start's original time is the expiry anchor. The old
         // heartbeat must not immediately end a newly resumed session.
         #expect(receiver.expireStalePiHeartbeats(before: startAt).isEmpty)
-        let heartbeatAt = endedAt.addingTimeInterval(2)
+        let heartbeatAt = endedAt.addingTimeInterval(max(2, offset + 1))
         receiver.apply(.sessionHeartbeat(SessionHeartbeat(sessionID: ended.id, timestamp: heartbeatAt)))
         let live = try #require(receiver.session(id: ended.id))
         #expect(live.isSessionEnded == !shouldReopen)

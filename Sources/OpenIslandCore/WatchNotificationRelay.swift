@@ -43,6 +43,19 @@ public final class WatchNotificationRelay: @unchecked Sendable {
 
     // MARK: - Event Notification
 
+    /// Retires one correlated request even when its lifecycle event is stale.
+    /// Other requests in the session may belong to a newer turn.
+    public func resolvePendingRequest(sessionID: String, requestID: UUID) {
+        let key = requestID.uuidString
+        let removed = queue.sync {
+            guard pendingRequests[key]?.sessionID == sessionID else { return false }
+            pendingRequests.removeValue(forKey: key)
+            return true
+        }
+        guard removed else { return }
+        eventSink(.actionableStateResolved(WatchResolvedEvent(requestID: key, sessionID: sessionID)))
+    }
+
     /// A transcript completion can arrive after a receipt-timed app-server
     /// completion. It may still be this turn's first Watch notification even
     /// though it must not replace the newer local state.

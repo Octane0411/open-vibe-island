@@ -9,6 +9,35 @@ import Testing
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
     @Test
+    func correlatedCleanupRetiresOnlyTheMatchingWatchRequest() {
+        let events = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { events.append($0) })
+        let timestamp = Date(timeIntervalSince1970: 10_000)
+        let session = AgentSession(id: "watch-exact", title: "Codex", tool: .codex,
+                                   phase: .running, summary: "Working", updatedAt: timestamp)
+        let old = PermissionRequest(title: "Old", summary: "Old tool", affectedPath: "/tmp")
+        let newer = QuestionPrompt(title: "New question", options: ["Yes"])
+        relay.notifyEvent(.permissionRequested(PermissionRequested(
+            sessionID: session.id, request: old, timestamp: timestamp
+        )), session: session)
+        relay.notifyEvent(.questionAsked(QuestionAsked(
+            sessionID: session.id, prompt: newer, timestamp: timestamp.addingTimeInterval(2)
+        )), session: session)
+
+        relay.resolvePendingRequest(sessionID: "another-session", requestID: old.id)
+        relay.resolvePendingRequest(sessionID: session.id, requestID: UUID())
+        #expect(relay.pendingRequestCountForTests() == 2)
+        #expect(events.resolvedIDs.isEmpty)
+        relay.resolvePendingRequest(sessionID: session.id, requestID: old.id)
+        relay.resolvePendingRequest(sessionID: session.id, requestID: old.id)
+        #expect(relay.pendingRequestCountForTests() == 1)
+        #expect(events.resolvedIDs == [old.id.uuidString])
+        relay.resolvePendingRequest(sessionID: session.id, requestID: newer.id)
+        #expect(relay.pendingRequestCountForTests() == 0)
+        #expect(events.resolvedIDs == [old.id.uuidString, newer.id.uuidString])
+    }
+
+    @Test
     func distinctAntigravityTurnCompletionsStillNotify() {
         let events = WatchEventRecorder()
         let relay = WatchNotificationRelay(eventSink: { events.append($0) })

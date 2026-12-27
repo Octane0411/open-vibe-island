@@ -617,6 +617,7 @@ struct IslandPanelView: View {
                     presentation: .notification,
                     sideInset: sessionListSideInset,
                     lang: model.lang,
+                    actionSendError: model.actionSendError(for: session.id),
                     onApprove: { model.approvePermission(for: session.id, action: $0) },
                     onAnswer: { model.answerQuestion(for: session.id, answer: $0) },
                     onReply: TerminalTextSender.canReply(to: session, enabled: model.completionReplyEnabled)
@@ -658,6 +659,7 @@ struct IslandPanelView: View {
                                 isInteractive: model.notchStatus == .opened,
                                 sideInset: sessionListSideInset,
                                 lang: model.lang,
+                                actionSendError: model.actionSendError(for: session.id),
                                 onApprove: { model.approvePermission(for: session.id, action: $0) },
                                 onAnswer: { model.answerQuestion(for: session.id, answer: $0) },
                                 onReply: TerminalTextSender.canReply(to: session, enabled: model.completionReplyEnabled)
@@ -708,6 +710,7 @@ struct IslandPanelView: View {
                         isInteractive: model.notchStatus == .opened,
                         sideInset: sessionListSideInset,
                         lang: model.lang,
+                        actionSendError: model.actionSendError(for: session.id),
                         onApprove: { model.approvePermission(for: session.id, action: $0) },
                         onAnswer: { model.answerQuestion(for: session.id, answer: $0) },
                         onReply: TerminalTextSender.canReply(to: session, enabled: model.completionReplyEnabled)
@@ -1269,6 +1272,7 @@ private struct IslandSessionRow: View {
     var presentation: IslandSessionRowPresentation = .list
     var sideInset: CGFloat = 16
     var lang: LanguageManager = .shared
+    var actionSendError: String?
     var onApprove: ((ApprovalAction) -> Void)?
     var onAnswer: ((QuestionPromptResponse) -> Void)?
     var onReply: ((String) -> Void)?
@@ -1649,17 +1653,25 @@ private struct IslandSessionRow: View {
         IslandDesignPalette.Status.tint(for: session.phase)
     }
 
-    @ViewBuilder
     private var actionableBody: some View {
-        switch session.phase {
-        case .waitingForApproval:
-            approvalActionBody
-        case .waitingForAnswer:
-            questionActionBody
-        case .completed:
-            completionActionBody
-        case .running:
-            EmptyView()
+        VStack(alignment: .leading, spacing: 8) {
+            switch session.phase {
+            case .waitingForApproval:
+                approvalActionBody
+            case .waitingForAnswer:
+                questionActionBody
+            case .completed:
+                completionActionBody
+            case .running:
+                EmptyView()
+            }
+            if session.phase.requiresAttention, let actionSendError {
+                Text(actionSendError)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("actionSendError")
+            }
         }
     }
 

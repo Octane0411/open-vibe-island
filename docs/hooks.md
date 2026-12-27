@@ -69,7 +69,9 @@ does not trigger process-alive marking, start notifications or Watch events.
 Replayed events do not trigger attachment or process-alive marking in app
 monitoring. Accepted events still update session state, and live bridge events
 retain their monitoring updates. Replayed starts preserve existing attachment,
-process-alive values and polling counters. A start strictly newer than the known
+process-alive values and polling counters. Replaying a start keeps the maximum of
+the existing display timestamp and the event timestamp, preserving list ordering.
+A start strictly newer than the known
 lifecycle and heartbeat signals reopens an ended lifecycle. For Pi/OMP, its original
 timestamp becomes the heartbeat anchor so later live heartbeats can resume without
 immediate expiry against the prior lifecycle. Duplicate or older starts preserve
@@ -92,7 +94,11 @@ it cannot identify an action to clear.
 Approving or denying permission and answering a question keep the request until
 the bridge emits its resolution. This preserves request identity in app snapshots,
 including permissions without a retained helper, and leaves the action available
-if sending fails. When no helper owns a permission, the bridge publishes correlated
+if sending fails. Notification cards stay open until a send succeeds and show a
+localized error beside the actions when sending fails. Retrying clears the error;
+resolution or request replacement removes it. Feedback belongs to a particular
+request and send attempt, so a late result cannot alter a newer card or retry.
+When no helper owns a permission, the bridge publishes correlated
 cleanup instead of claiming to deliver an approval or denial to the agent.
 Codex app-server waiting flags preserve existing
 requests. Repeated waiting flags keep a status placeholder's identity; a changed
@@ -101,6 +107,11 @@ placeholders, but those signals cannot clear a hook-owned request.
 Placeholder provenance travels with the request. A fresh hook resolution can
 clear a placeholder even if the app missed the original hook request, while
 the usual lifecycle checks still reject resolutions from an earlier turn.
+Creating or replacing a status placeholder does not advance the activity clock.
+Its receipt timestamp therefore cannot block cleanup produced earlier by a hook.
+Cleaning it up preserves the newer display timestamp and records the hook's
+actual activity time. Snapshot encoding preserves explicitly absent lifecycle
+clocks instead of reconstructing them from placeholder display dates.
 Older payloads without the placeholder marker retain normal request protection.
 
 Sessions and the Codex, Claude, OpenCode, Cursor and Pi registry records persist
@@ -126,6 +137,9 @@ phase. A local denial or app-server completion cannot suppress the first Watch
 completion. A delayed completion for the current turn may notify without
 replacing newer local state; earlier turns and dismissed sessions are excluded.
 Accepted resolution events also retire the corresponding Watch requests.
+When lifecycle freshness rejects a correlated resolution, the relay still retires
+that exact request UUID. Other pending Watch requests and newer app state remain
+intact. Duplicate cleanup does not emit another resolution.
 
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 
