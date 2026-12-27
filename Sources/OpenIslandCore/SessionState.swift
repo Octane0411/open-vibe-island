@@ -276,7 +276,9 @@ public struct SessionState: Equatable, Sendable {
             session.questionPrompt = nil
             session.actionableRequestAt = payload.timestamp
             session.updatedAt = payload.timestamp
-            session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
+            if payload.request.isStatusPlaceholder != true {
+                session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
+            }
             upsert(session)
 
         case let .questionAsked(payload):
@@ -290,7 +292,9 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = nil
             session.actionableRequestAt = payload.timestamp
             session.updatedAt = payload.timestamp
-            session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
+            if payload.prompt.isStatusPlaceholder != true {
+                session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
+            }
             upsert(session)
 
         case let .sessionCompleted(payload):
@@ -424,13 +428,18 @@ public struct SessionState: Equatable, Sendable {
                 return
             }
 
+            let wasStatusPlaceholder = session.actionableRequestIsStatusPlaceholder
+            let resolvesOwnPlaceholder = wasStatusPlaceholder
+                && payload.resolvedRequestID == session.actionableRequestID
             session.phase = .running
             session.summary = payload.summary
             session.permissionRequest = nil
             session.questionPrompt = nil
             session.actionableRequestAt = nil
-            session.updatedAt = payload.timestamp
-            session.lastActivityAt = payload.timestamp
+            session.updatedAt = wasStatusPlaceholder ? max(session.updatedAt, payload.timestamp) : payload.timestamp
+            // Replacing a receipt-timed placeholder is not new agent activity.
+            // Actual hook cleanup and resumed activity retain their own clocks.
+            if !resolvesOwnPlaceholder { session.lastActivityAt = payload.timestamp }
             upsert(session)
         }
     }

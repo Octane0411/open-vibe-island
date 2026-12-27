@@ -561,12 +561,12 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         phase = try container.decode(SessionPhase.self, forKey: .phase)
         summary = try container.decode(String.self, forKey: .summary)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
-        lastActivityAt = try container.decodeIfPresent(TimeInterval.self, forKey: .lastActivityAt)
-            .map { Date(timeIntervalSince1970: $0) }
-            ?? (phase == .completed ? nil : updatedAt)
-        lastCompletionAt = try container.decodeIfPresent(TimeInterval.self, forKey: .lastCompletionAt)
-            .map { Date(timeIntervalSince1970: $0) }
-            ?? (phase == .completed ? updatedAt : nil)
+        lastActivityAt = container.contains(.lastActivityAt)
+            ? try container.decodeIfPresent(TimeInterval.self, forKey: .lastActivityAt).map { Date(timeIntervalSince1970: $0) }
+            : (phase == .completed ? nil : updatedAt)
+        lastCompletionAt = container.contains(.lastCompletionAt)
+            ? try container.decodeIfPresent(TimeInterval.self, forKey: .lastCompletionAt).map { Date(timeIntervalSince1970: $0) }
+            : (phase == .completed ? updatedAt : nil)
         firstSeenAt = try container.decodeIfPresent(Date.self, forKey: .firstSeenAt) ?? updatedAt
         permissionRequest = try container.decodeIfPresent(PermissionRequest.self, forKey: .permissionRequest)
         questionPrompt = try container.decodeIfPresent(QuestionPrompt.self, forKey: .questionPrompt)
@@ -596,8 +596,10 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         try container.encode(updatedAt, forKey: .updatedAt)
         // Registry encoders use second-resolution ISO 8601 for display dates.
         // Preserve subsecond ordering for lifecycle clocks in every transport.
-        try container.encodeIfPresent(lastActivityAt?.timeIntervalSince1970, forKey: .lastActivityAt)
-        try container.encodeIfPresent(lastCompletionAt?.timeIntervalSince1970, forKey: .lastCompletionAt)
+        // Explicit null preserves a known absent clock. Missing keys alone use
+        // the legacy display-date fallback when decoding older snapshots.
+        try container.encode(lastActivityAt?.timeIntervalSince1970, forKey: .lastActivityAt)
+        try container.encode(lastCompletionAt?.timeIntervalSince1970, forKey: .lastCompletionAt)
         try container.encodeIfPresent(actionableRequestAt?.timeIntervalSince1970, forKey: .actionableRequestAt)
         try container.encode(firstSeenAt, forKey: .firstSeenAt)
         try container.encodeIfPresent(permissionRequest, forKey: .permissionRequest)

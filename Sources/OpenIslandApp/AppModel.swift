@@ -1627,8 +1627,22 @@ final class AppModel {
         ingress: TrackedEventIngress = .bridge
     ) {
         guard state.accepts(event) else {
-            if case let .sessionCompleted(payload) = event.originalEvent {
+            switch event.originalEvent {
+            case let .activityUpdated(payload):
+                if let requestID = payload.resolvedRequestID {
+                    watchRelay?.resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+                }
+            case let .actionableStateResolved(payload):
+                if let requestID = payload.resolvedRequestID {
+                    watchRelay?.resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+                }
+            case let .sessionCompleted(payload):
+                if let requestID = payload.resolvedRequestID {
+                    watchRelay?.resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+                }
                 watchRelay?.notifyLateCompletion(payload, session: state.session(id: payload.sessionID))
+            default:
+                break
             }
             return
         }

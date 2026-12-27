@@ -113,14 +113,25 @@ struct SessionStateTests {
         )))
     }
 
-    @Test
-    func legacySessionAndResolutionPayloadsStillDecode() throws {
+    @Test(arguments: [SessionPhase.running, .completed])
+    func sessionCodecPreservesAbsentClocks(phase: SessionPhase) throws {
+        var session = AgentSession(id: "absent-clocks", title: "Status", tool: .codex,
+                                   phase: phase, summary: "Status", updatedAt: .now)
+        session.lastActivityAt = nil
+        session.lastCompletionAt = nil
+        let restored = try JSONDecoder().decode(AgentSession.self, from: JSONEncoder().encode(session))
+        #expect(restored.lastActivityAt == nil)
+        #expect(restored.lastCompletionAt == nil)
+    }
+
+    @Test(arguments: [SessionPhase.running, .completed])
+    func legacySessionAndResolutionPayloadsStillDecode(phase: SessionPhase) throws {
         let data = Data("""
-        {"id":"legacy","title":"Legacy","tool":"hermes","phase":"completed","summary":"Done","updatedAt":100}
+        {"id":"legacy","title":"Legacy","tool":"hermes","phase":"\(phase.rawValue)","summary":"Done","updatedAt":100}
         """.utf8)
         let session = try JSONDecoder().decode(AgentSession.self, from: data)
-        #expect(session.lastActivityAt == nil)
-        #expect(session.lastCompletionAt == session.updatedAt)
+        #expect(session.lastActivityAt == (phase == .completed ? nil : session.updatedAt))
+        #expect(session.lastCompletionAt == (phase == .completed ? session.updatedAt : nil))
         let resolution = try JSONDecoder().decode(SessionActivityUpdated.self, from: Data("""
         {"sessionID":"legacy","summary":"Working","phase":"running","timestamp":101}
         """.utf8))

@@ -64,6 +64,11 @@ placeholders, but those signals cannot clear a hook-owned request.
 Placeholder provenance travels with the request. A fresh hook resolution can
 clear a placeholder even if the app missed the original hook request, while
 the usual lifecycle checks still reject resolutions from an earlier turn.
+Creating or replacing a status placeholder does not advance the activity clock.
+Its receipt timestamp therefore cannot block cleanup produced earlier by a hook.
+Cleaning it up preserves the newer display timestamp and records the hook's
+actual activity time. Snapshot encoding preserves explicitly absent lifecycle
+clocks instead of reconstructing them from placeholder display dates.
 Older payloads without the placeholder marker retain normal request protection.
 
 Sessions and the Codex, Claude, OpenCode, Cursor and Pi registry records persist
@@ -89,6 +94,9 @@ phase. A local denial or app-server completion cannot suppress the first Watch
 completion. A delayed completion for the current turn may notify without
 replacing newer local state; earlier turns and dismissed sessions are excluded.
 Accepted resolution events also retire the corresponding Watch requests.
+When lifecycle freshness rejects a correlated resolution, the relay still retires
+that exact request UUID. Other pending Watch requests and newer app state remain
+intact. Duplicate cleanup does not emit another resolution.
 
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 

@@ -6,6 +6,70 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test(arguments: ["activity", "actionable", "completion"], [false, true])
+    func rejectedCleanupRetiresOnlyItsWatchRequest(kind: String, hasNewRequest: Bool) {
+        let events = AppWatchEventRecorder()
+        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let start = Date.now.addingTimeInterval(-10)
+        let request = PermissionRequest(title: "Old", summary: "Old tool", affectedPath: "/tmp")
+        model.state = SessionState(sessions: [AgentSession(
+            id: "stale-watch", title: "Codex", tool: .codex, phase: .running,
+            summary: "Working", updatedAt: start
+        )])
+        model.applyTrackedEvent(.permissionRequested(PermissionRequested(
+            sessionID: "stale-watch", request: request, timestamp: start
+        )))
+        model.applyTrackedEvent(.activityUpdated(SessionActivityUpdated(
+            sessionID: "stale-watch", summary: "Completed", phase: .completed,
+            timestamp: start.addingTimeInterval(3)
+        )))
+        // A later actual activity also excludes the completion-notification
+        // fallback. Request retirement must remain independent of that path.
+        model.applyTrackedEvent(.activityUpdated(SessionActivityUpdated(
+            sessionID: "stale-watch", summary: "Next turn", phase: .running,
+            timestamp: start.addingTimeInterval(4)
+        )))
+        if hasNewRequest {
+            model.applyTrackedEvent(.questionAsked(QuestionAsked(
+                sessionID: "stale-watch", prompt: QuestionPrompt(title: "New", options: ["Yes"]),
+                timestamp: start.addingTimeInterval(5)
+            )))
+        }
+        let before = model.state
+        let cleanup: AgentEvent
+        switch kind {
+        case "activity":
+            cleanup = .activityUpdated(SessionActivityUpdated(
+                sessionID: "stale-watch", summary: "Resolved", phase: .running,
+                timestamp: start.addingTimeInterval(2), resolvedRequestID: request.id,
+                resolvedRequestIssuedAt: start
+            ))
+        case "actionable":
+            cleanup = .actionableStateResolved(ActionableStateResolved(
+                sessionID: "stale-watch", summary: "Resolved", timestamp: start.addingTimeInterval(2),
+                resolvedRequestID: request.id, resolvedRequestIssuedAt: start
+            ))
+        default:
+            cleanup = .sessionCompleted(SessionCompleted(
+                sessionID: "stale-watch", summary: "Old completion", timestamp: start.addingTimeInterval(2),
+                resolvedRequestID: request.id, resolvedRequestIssuedAt: start
+            ))
+        }
+        #expect(!model.state.accepts(cleanup))
+        model.applyTrackedEvent(cleanup)
+        model.applyTrackedEvent(.replayed(cleanup))
+        #expect(model.state == before)
+        #expect(events.resolvedIDs == [request.id.uuidString])
+        #expect(events.completionCount == 0)
+        if let newRequestID = model.state.session(id: "stale-watch")?.actionableRequestID {
+            model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(
+                sessionID: "stale-watch", summary: "New resolved", timestamp: .now,
+                resolvedRequestID: newRequestID, resolvedRequestIssuedAt: start.addingTimeInterval(5)
+            )))
+            #expect(events.resolvedIDs == [request.id.uuidString, newRequestID.uuidString])
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func approvalKeepsIdentityUntilBridgeCleanup(approved: Bool, usesAction: Bool) async throws {
         let events = AppWatchEventRecorder()
@@ -273,11 +337,13 @@ struct BridgeEventIntegrationTests {
             #expect(model.state.session(id: pending.id) == pending)
         }
         model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(
-            sessionID: pending.id, summary: "Hook disconnected", timestamp: .now,
+            sessionID: pending.id, summary: "Hook disconnected", timestamp: timestamp.addingTimeInterval(0.5),
             resolvedRequestID: request.id, resolvedRequestIssuedAt: timestamp
         )))
         #expect(model.state.session(id: pending.id)?.actionableRequestID == nil)
         #expect(model.state.session(id: pending.id)?.phase == .running)
+        #expect(model.state.session(id: pending.id)?.summary == "Hook disconnected")
+        #expect(model.state.session(id: pending.id)?.lastActivityAt == timestamp.addingTimeInterval(0.5))
     }
 }
 
@@ -324,5 +390,8 @@ private final class AppWatchEventRecorder: @unchecked Sendable {
     }
     var resolutionCount: Int {
         lock.withLock { events.filter { if case .actionableStateResolved = $0 { return true }; return false }.count }
+    }
+    var resolvedIDs: [String] {
+        lock.withLock { events.compactMap { if case let .actionableStateResolved(payload) = $0 { return payload.requestID }; return nil } }
     }
 }

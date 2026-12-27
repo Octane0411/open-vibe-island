@@ -27,37 +27,52 @@ struct CodexAppServerStatusReducerTests {
             #expect(session.actionableRequestIsStatusPlaceholder)
             #expect(session.actionableRequestID != previousID)
             #expect(session.phase == (flag == "waitingOnApproval" ? .waitingForApproval : .waitingForAnswer))
+            #expect(session.lastActivityAt == start)
             previousID = session.actionableRequestID
         }
     }
 
-    @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [false, true])
-    func resolutionClearsPlaceholderEvenWhenHookRequestWasMissed(flag: String, staleResolution: Bool) throws {
-        let start = Date(timeIntervalSince1970: 10_000)
-        var state = SessionState(sessions: [AgentSession(id: "thread", title: "Codex", tool: .codex,
-                                                       phase: .running, summary: "Working", updatedAt: start)])
-        for event in CodexAppServerStatusReducer.events(
-            threadID: "thread", status: CodexThreadStatus(type: .active, activeFlags: [flag]),
-            session: state.session(id: "thread"), at: start.addingTimeInterval(2)
-        ) { state.apply(event) }
-        let placeholder = try #require(state.session(id: "thread"))
-        #expect(placeholder.actionableRequestIsStatusPlaceholder)
-        // Provenance must survive the snapshot's transport codec as well.
-        let encoded = try BridgeCodec.encodeLine(.event(.sessionContextRestored(SessionContextRestored(session: placeholder))))
-        var buffer = encoded
-        var cursor = 0
-        var receiver = SessionState()
-        for envelope in try BridgeCodec.decodeLines(from: &buffer, scanCursor: &cursor) {
-            if case let .event(event) = envelope { receiver.apply(event) }
+    @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [-1.0, 1.0, 3.0])
+    func resolutionClearsPlaceholderEvenWhenHookRequestWasMissed(flag: String, cleanupOffset: Double) throws {
+        for initialPhase in [SessionPhase.running, .completed] {
+            for isReplay in [false, true] {
+                let start = Date(timeIntervalSince1970: 10_000)
+                var state = SessionState(sessions: [AgentSession(
+                    id: "thread", title: "Codex", tool: .codex,
+                    phase: initialPhase, summary: "Working", updatedAt: start
+                )])
+                for event in CodexAppServerStatusReducer.events(
+                    threadID: "thread", status: CodexThreadStatus(type: .active, activeFlags: [flag]),
+                    session: state.session(id: "thread"), at: start.addingTimeInterval(2)
+                ) { state.apply(event) }
+                let placeholder = try #require(state.session(id: "thread"))
+                #expect(placeholder.actionableRequestIsStatusPlaceholder)
+                #expect(placeholder.lastActivityAt == (initialPhase == .running ? start : nil))
+                // Provenance and absent clocks must survive the transport codec.
+                var buffer = try BridgeCodec.encodeLine(.event(.sessionContextRestored(SessionContextRestored(session: placeholder))))
+                var cursor = 0
+                var receiver = SessionState()
+                for envelope in try BridgeCodec.decodeLines(from: &buffer, scanCursor: &cursor) {
+                    if case let .event(event) = envelope { receiver.apply(event) }
+                }
+                #expect(receiver.session(id: "thread")?.actionableRequestIsStatusPlaceholder == true)
+                #expect(receiver.session(id: "thread")?.lastActivityAt == placeholder.lastActivityAt)
+                let cleanup = AgentEvent.actionableStateResolved(ActionableStateResolved(
+                    sessionID: "thread", summary: "Hook disconnected",
+                    timestamp: start.addingTimeInterval(cleanupOffset),
+                    resolvedRequestID: UUID(), resolvedRequestIssuedAt: start
+                ))
+                receiver.apply(isReplay ? .replayed(cleanup) : cleanup)
+                let staleResolution = cleanupOffset < 0
+                #expect(receiver.session(id: "thread")?.phase == (staleResolution ? placeholder.phase : .running))
+                #expect((receiver.session(id: "thread")?.actionableRequestID != nil) == staleResolution)
+                #expect(receiver.session(id: "thread")?.updatedAt == start.addingTimeInterval(max(2, cleanupOffset)))
+                if !staleResolution {
+                    #expect(receiver.session(id: "thread")?.summary == "Hook disconnected")
+                    #expect(receiver.session(id: "thread")?.lastActivityAt == start.addingTimeInterval(cleanupOffset))
+                }
+            }
         }
-        #expect(receiver.session(id: "thread")?.actionableRequestIsStatusPlaceholder == true)
-        receiver.apply(.replayed(.actionableStateResolved(ActionableStateResolved(
-            sessionID: "thread", summary: "Hook disconnected",
-            timestamp: start.addingTimeInterval(staleResolution ? 1 : 3),
-            resolvedRequestID: UUID(), resolvedRequestIssuedAt: start
-        ))))
-        #expect(receiver.session(id: "thread")?.phase == (staleResolution ? placeholder.phase : .running))
-        #expect((receiver.session(id: "thread")?.actionableRequestID != nil) == staleResolution)
     }
 
     @Test(arguments: [false, true], [false, true])
@@ -124,5 +139,6 @@ struct CodexAppServerStatusReducerTests {
         for event in resumed { state.apply(event) }
         #expect(state.session(id: "thread")?.actionableRequestID == nil)
         #expect(state.session(id: "thread")?.phase == .running)
+        #expect(state.session(id: "thread")?.lastActivityAt == start.addingTimeInterval(2))
     }
 }
