@@ -238,7 +238,7 @@ struct ReplayIntegrationTests {
     }
 
     @Test
-    func rolloutExceptionDoesNotRelaxHistoricalOrOtherMetadataFreshness() throws {
+    func historicalMetadataStillRequiresLifecycleFreshness() throws {
         let timestamp = Date(timeIntervalSince1970: 10_000)
         let session = AgentSession(
             id: "metadata", title: "Completed", tool: .codex, phase: .completed,
@@ -249,7 +249,7 @@ struct ReplayIntegrationTests {
             sessionID: session.id, codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Old reply"),
             timestamp: timestamp.addingTimeInterval(-1)
         )
-        // Older wire payloads omit the optional source and retain the guard.
+        // Older wire payloads omit the optional source. Replay still guards them.
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
         let legacy = try decoder.decode(SessionMetadataUpdated.self, from: encoder.encode(metadata))
@@ -257,18 +257,123 @@ struct ReplayIntegrationTests {
         var rollout = metadata
         rollout.source = .rollout
         let events: [AgentEvent] = [
-            .sessionMetadataUpdated(legacy),
+            .replayed(.sessionMetadataUpdated(legacy)),
             .replayed(.sessionMetadataUpdated(rollout)),
-            .hermesSessionMetadataUpdated(HermesSessionMetadataUpdated(
+            .replayed(.hermesSessionMetadataUpdated(HermesSessionMetadataUpdated(
                 sessionID: session.id, hermesMetadata: HermesSessionMetadata(),
                 timestamp: metadata.timestamp
-            ))
+            )))
         ]
         for event in events {
             var state = SessionState(sessions: [session])
             #expect(!state.accepts(event))
             state.apply(event)
             #expect(state.session(id: session.id) == session)
+        }
+    }
+
+    @Test(arguments: SessionPhase.allCases, [false, true])
+    func delayedLiveContextPreservesLifecycleButHistoricalContextIsRejected(
+        phase: SessionPhase, isReplay: Bool
+    ) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let producedAt = start.addingTimeInterval(1)
+        let receivedStatusAt = start.addingTimeInterval(2)
+        let target = JumpTarget(
+            terminalApp: "Codex.app", workspaceName: "Workspace", paneTitle: "Thread", codexThreadID: "context"
+        )
+        let events: [(AgentTool, AgentEvent)] = [
+            (.codex, .jumpTargetUpdated(JumpTargetUpdated(
+                sessionID: "context", jumpTarget: target, timestamp: producedAt
+            ))),
+            (.codex, .sessionMetadataUpdated(SessionMetadataUpdated(
+                sessionID: "context", codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt
+            ))),
+            (.codex, .sessionMetadataUpdated(SessionMetadataUpdated(
+                sessionID: "context", codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt, source: .rollout
+            ))),
+            (.claudeCode, .claudeSessionMetadataUpdated(ClaudeSessionMetadataUpdated(
+                sessionID: "context", claudeMetadata: ClaudeSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt
+            ))),
+            (.geminiCLI, .geminiSessionMetadataUpdated(GeminiSessionMetadataUpdated(
+                sessionID: "context", geminiMetadata: GeminiSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt
+            ))),
+            (.openCode, .openCodeSessionMetadataUpdated(OpenCodeSessionMetadataUpdated(
+                sessionID: "context", openCodeMetadata: OpenCodeSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt
+            ))),
+            (.cursor, .cursorSessionMetadataUpdated(CursorSessionMetadataUpdated(
+                sessionID: "context", cursorMetadata: CursorSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt
+            ))),
+            (.pi, .piSessionMetadataUpdated(PiSessionMetadataUpdated(
+                sessionID: "context", piMetadata: PiSessionMetadata(lastAssistantMessage: "Latest reply"),
+                timestamp: producedAt
+            ))),
+            (.hermes, .hermesSessionMetadataUpdated(HermesSessionMetadataUpdated(
+                sessionID: "context", hermesMetadata: HermesSessionMetadata(lastAssistantMessage: "Latest reply"),
+                jumpTarget: target, timestamp: producedAt
+            )))
+        ]
+        for (tool, contextEvent) in events {
+            var state = SessionState(sessions: [AgentSession(
+                id: "context", title: "Session", tool: tool, phase: .running,
+                summary: "Working", updatedAt: start
+            )])
+            // Another source delivers lifecycle evidence before the already
+            // produced metadata reaches the receiver over the bridge stream.
+            switch phase {
+            case .running, .completed:
+                state.apply(.activityUpdated(SessionActivityUpdated(
+                    sessionID: "context", summary: "Current status", phase: phase, timestamp: receivedStatusAt
+                )))
+            case .waitingForApproval:
+                state.apply(.permissionRequested(PermissionRequested(
+                    sessionID: "context", request: PermissionRequest(
+                        title: "Approve", summary: "Current request", affectedPath: "/tmp"
+                    ), timestamp: receivedStatusAt
+                )))
+            case .waitingForAnswer:
+                state.apply(.questionAsked(QuestionAsked(
+                    sessionID: "context", prompt: QuestionPrompt(title: "Choose", options: ["Yes"]),
+                    timestamp: receivedStatusAt
+                )))
+            }
+            let previous = try #require(state.session(id: "context"))
+            let event = isReplay ? AgentEvent.replayed(contextEvent) : contextEvent
+            var wire = try BridgeCodec.encodeLine(.event(event))
+            var cursor = 0
+            let envelope = try #require(BridgeCodec.decodeLines(from: &wire, scanCursor: &cursor).first)
+            guard case let .event(decoded) = envelope else {
+                Issue.record("Expected a bridge event")
+                continue
+            }
+            #expect(state.accepts(decoded) == !isReplay)
+            state.apply(decoded)
+            let result = try #require(state.session(id: "context"))
+            if isReplay {
+                #expect(result == previous)
+                continue
+            }
+            if case .jumpTargetUpdated = contextEvent {
+                #expect(result.jumpTarget == target)
+                #expect(result.isCodexAppSession)
+            } else {
+                #expect(result.lastAssistantMessageText == "Latest reply")
+                if tool == .hermes { #expect(result.jumpTarget == target) }
+            }
+            #expect(result.phase == previous.phase)
+            #expect(result.summary == previous.summary)
+            #expect(result.permissionRequest == previous.permissionRequest)
+            #expect(result.questionPrompt == previous.questionPrompt)
+            #expect(result.actionableRequestAt == previous.actionableRequestAt)
+            #expect(result.lastActivityAt == previous.lastActivityAt)
+            #expect(result.lastCompletionAt == previous.lastCompletionAt)
+            #expect(result.updatedAt == receivedStatusAt)
         }
     }
 
