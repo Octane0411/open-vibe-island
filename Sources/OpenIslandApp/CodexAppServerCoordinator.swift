@@ -142,8 +142,8 @@ final class CodexAppServerCoordinator {
             // populated at sessionStarted time which is usually enough.
             break
 
-        case .turnStarted(let threadId, _):
-            for event in CodexAppServerStatusReducer.resumedEvents(threadID: threadId, session: sessionLookup?(threadId), at: .now) {
+        case .turnStarted(let threadId, let turn):
+            for event in CodexAppServerStatusReducer.resumedEvents(threadID: threadId, session: sessionLookup?(threadId), at: .now, turnID: turn.id) {
                 onEvent?(event)
             }
 
@@ -164,7 +164,9 @@ final class CodexAppServerCoordinator {
                     sessionID: threadId,
                     summary: summary,
                     phase: .completed,
-                    timestamp: .now
+                    timestamp: .now,
+                    isStatusObservation: true,
+                    codexTurnID: turn.id
                 )
             ))
 

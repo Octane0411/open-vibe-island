@@ -6,6 +6,31 @@ import Testing
 /// Exercises live request resolution without registration catch-up. These
 /// contracts must hold before the separate bridge transport fix is installed.
 struct SessionInteractionIntegrationTests {
+    @Test
+    func codexHookPreservesTurnIdentityOnTheWire() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connect(to: url)
+        defer { close(observer) }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        _ = try readUntil(from: observer) { if case .response = $0 { return true }; return false }
+        let client = BridgeCommandClient(socketURL: url)
+        let prompt = CodexHookPayload(cwd: "/tmp", hookEventName: .userPromptSubmit, model: "test", permissionMode: .default,
+                                      sessionID: "wire-turn", transcriptPath: nil, turnID: "turn-A")
+        #expect(try client.send(.processCodexHook(prompt), timeout: 5) == .acknowledged)
+        let started = try readUntil(from: observer) { if case .event(.activityUpdated) = $0 { return true }; return false }
+        guard case let .event(.activityUpdated(activity)) = started.last else { Issue.record("Missing activity"); return }
+        #expect(activity.codexTurnID == "turn-A")
+        #expect(activity.startsNewTurn == true)
+        let stop = CodexHookPayload(cwd: "/tmp", hookEventName: .stop, model: "test", permissionMode: .default,
+                                    sessionID: "wire-turn", transcriptPath: nil, turnID: "turn-A")
+        #expect(try client.send(.processCodexHook(stop), timeout: 5) == .acknowledged)
+        let ended = try readUntil(from: observer) { if case .event(.sessionCompleted) = $0 { return true }; return false }
+        guard case let .event(.sessionCompleted(completion)) = ended.last else { Issue.record("Missing completion"); return }
+        #expect(completion.codexTurnID == "turn-A")
+    }
     @Test(arguments: [false, true], [false, true])
     func permissionWithoutHelperPublishesCleanup(isPlaceholder: Bool, approved: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
@@ -119,6 +144,9 @@ struct SessionInteractionIntegrationTests {
         // The app's next snapshot can lack the request even though the helper
         // is still waiting. The server's pending record owns its identity.
         server.updateStateSnapshot(SessionState())
+        // Synchronize with the serial queue before disconnecting. Otherwise the
+        // disconnect may be consumed inside the prior broadcast, before loss.
+        #expect(server.sessionStateSnapshotForTests().session(id: id) == nil)
         if disconnected {
             try #require(shutdown(helper, SHUT_RDWR) == 0)
         } else {

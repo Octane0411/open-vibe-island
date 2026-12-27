@@ -6,6 +6,54 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test(arguments: [false, true])
+    func staleMatchingCleanupRetiresIslandControls(isQuestion: Bool) throws {
+        let events = AppWatchEventRecorder()
+        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let start = Date.now.addingTimeInterval(-20)
+        let id = UUID()
+        model.state = SessionState(sessions: [AgentSession(id: "late-card", title: "Codex", tool: .codex,
+                                                         phase: .completed, summary: "Newer completion", updatedAt: start.addingTimeInterval(12))])
+        let request: AgentEvent = isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: "late-card", prompt: QuestionPrompt(id: id, title: "Question", options: ["Yes"]), timestamp: start.addingTimeInterval(10)))
+            : .permissionRequested(PermissionRequested(sessionID: "late-card", request: PermissionRequest(id: id, title: "Approve", summary: "Tool", affectedPath: "/tmp"), timestamp: start.addingTimeInterval(10)))
+        model.applyTrackedEvent(request)
+        let before = try #require(model.state.session(id: "late-card"))
+        let cleanup = AgentEvent.actionableStateResolved(ActionableStateResolved(sessionID: "late-card", summary: "Old cleanup", timestamp: start.addingTimeInterval(11), resolvedRequestID: id))
+        #expect(!model.state.accepts(cleanup))
+        model.applyTrackedEvent(cleanup)
+        model.applyTrackedEvent(.replayed(cleanup))
+        let after = try #require(model.state.session(id: "late-card"))
+        #expect(after.actionableRequestID == nil)
+        #expect(after.phase == .completed)
+        #expect(after.updatedAt == before.updatedAt)
+        #expect(after.lastCompletionAt == before.lastCompletionAt)
+        #expect(model.state.activeActionableSession == nil)
+        #expect(events.resolvedIDs == [id.uuidString])
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func delayedCodexStatusStillAllowsCurrentWatchCompletion(identifiedTurn: Bool, becomesIdle: Bool) throws {
+        let events = AppWatchEventRecorder()
+        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let start = Date.now.addingTimeInterval(-20)
+        model.state = SessionState(sessions: [AgentSession(id: "status-order", title: "Codex", tool: .codex,
+                                                         phase: .running, summary: "Working", updatedAt: start)])
+        if identifiedTurn {
+            let turn = try JSONDecoder().decode(CodexTurn.self, from: Data(#"{"id":"current","status":"inProgress"}"#.utf8))
+            model.codexAppServer.handleNotification(.turnStarted(threadId: "status-order", turn: turn))
+        }
+        for type in becomesIdle ? ["active", "idle"] : ["active"] {
+            let status = try JSONDecoder().decode(CodexThreadStatus.self, from: Data("{\"type\":\"\(type)\",\"activeFlags\":[]}".utf8))
+            model.codexAppServer.handleNotification(.threadStatusChanged(threadId: "status-order", status: status))
+        }
+        let before = model.state
+        let completion = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "status-order", summary: "Final reply", timestamp: start.addingTimeInterval(2), codexTurnID: identifiedTurn ? "current" : nil))
+        model.applyTrackedEvent(completion, ingress: .rollout)
+        model.applyTrackedEvent(.replayed(completion))
+        #expect(events.completionCount == 1)
+        #expect(model.state == before)
+    }
     @Test(arguments: ["activity", "actionable", "completion"], [false, true])
     func rejectedCleanupRetiresOnlyItsWatchRequest(kind: String, hasNewRequest: Bool) {
         let events = AppWatchEventRecorder()

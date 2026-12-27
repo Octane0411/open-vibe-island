@@ -395,6 +395,7 @@ struct ReplayIntegrationTests {
         )
         session.lastActivityAt = Date(timeIntervalSince1970: 10_000.625)
         session.lastCompletionAt = Date(timeIntervalSince1970: 10_000.125)
+        session.completionEvidence = SessionCompletionEvidence(activity: Date(timeIntervalSince1970: 10_000.375), codexTurnID: "persisted-turn")
         let restored: AgentSession
         switch tool {
         case .codex:
@@ -420,6 +421,7 @@ struct ReplayIntegrationTests {
         }
         #expect(restored.lastActivityAt == session.lastActivityAt)
         #expect(restored.lastCompletionAt == session.lastCompletionAt)
+        #expect(restored.completionEvidence == session.completionEvidence)
 
         // Load an actual old-format file, not a new record with nil clocks.
         let legacy = Data("""

@@ -28,6 +28,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     private struct CompletionDelivery {
         let timestamp: Date
         let antigravityCompletedAt: Date?
+        let codexTurnID: String?
     }
     private var completionDeliveries: [String: CompletionDelivery] = [:]
     private let eventSink: @Sendable (WatchSSEEvent) -> Void
@@ -60,10 +61,13 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     /// completion. It may still be this turn's first Watch notification even
     /// though it must not replace the newer local state.
     public func notifyLateCompletion(_ payload: SessionCompleted, session: AgentSession?) {
-        guard let session, session.phase == .completed, !session.isSessionEnded,
-              session.actionableRequestID == nil,
-              let activityAt = session.lastActivityAt,
-              payload.timestamp >= activityAt else { return }
+        guard let session, !session.phase.requiresAttention, !session.isSessionEnded,
+              session.actionableRequestID == nil else { return }
+        if let currentTurn = session.completionEvidence?.codexTurnID, let completedTurn = payload.codexTurnID {
+            guard currentTurn == completedTurn else { return }
+        } else {
+            guard let activityAt = productionActivity(in: session), payload.timestamp >= activityAt else { return }
+        }
         notifyEvent(.sessionCompleted(payload), session: session)
     }
 
@@ -106,20 +110,26 @@ public final class WatchNotificationRelay: @unchecked Sendable {
 
         case let .sessionCompleted(payload):
             guard let session else { return }
+            if let completedTurn = payload.codexTurnID, let currentTurn = session.completionEvidence?.codexTurnID,
+               completedTurn != currentTurn { return }
             resolvePendingRequests(sessionID: payload.sessionID)
             // A locally completed phase does not mean a completion was sent
             // to the Watch. Deduplicate using this relay's delivery history.
             let shouldDeliver = queue.sync {
                 let turnCompletion = payload.antigravityMetadata?.turn?.completedAt
+                let turnID = payload.codexTurnID ?? session.completionEvidence?.codexTurnID
                 if let previous = completionDeliveries[payload.sessionID] {
-                    guard payload.timestamp > previous.timestamp else { return false }
-                    let hasNewActivity = (session.lastActivityAt ?? .distantPast) > previous.timestamp
+                    if let turnID, turnID == previous.codexTurnID { return false }
+                    let hasNewTurn = turnID != nil && previous.codexTurnID != nil
+                        && turnID != previous.codexTurnID && turnID == session.completionEvidence?.codexTurnID
+                    guard hasNewTurn || payload.timestamp > previous.timestamp else { return false }
+                    let hasNewActivity = (productionActivity(in: session) ?? .distantPast) > previous.timestamp
                     let hasNewAntigravityTurn = session.tool == .antigravity
                         && (turnCompletion ?? .distantPast) > (previous.antigravityCompletedAt ?? .distantPast)
-                    guard hasNewActivity || hasNewAntigravityTurn else { return false }
+                    guard hasNewTurn || hasNewActivity || hasNewAntigravityTurn else { return false }
                 }
                 completionDeliveries[payload.sessionID] = CompletionDelivery(
-                    timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion
+                    timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion, codexTurnID: turnID
                 )
                 return true
             }
@@ -154,6 +164,13 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     }
 
     // MARK: - Private
+
+    private func productionActivity(in session: AgentSession) -> Date? {
+        if let evidence = session.completionEvidence {
+            return evidence.activity.map { Date(timeIntervalSince1970: $0) }
+        }
+        return session.lastActivityAt
+    }
 
     private func resolvePendingRequests(sessionID: String) {
         for requestID in removeAllPendingRequests(forSession: sessionID) {

@@ -118,14 +118,14 @@ public enum CodexAppServerStatusReducer {
         case .idle, .systemError:
             return [.activityUpdated(SessionActivityUpdated(
                 sessionID: threadID, summary: status.type == .idle ? "Idle." : "Turn failed.",
-                phase: .completed, timestamp: timestamp
+                phase: .completed, timestamp: timestamp, isStatusObservation: true
             ))]
         case .notLoaded:
             return []
         }
     }
 
-    public static func resumedEvents(threadID: String, session: AgentSession?, at timestamp: Date) -> [AgentEvent] {
+    public static func resumedEvents(threadID: String, session: AgentSession?, at timestamp: Date, turnID: String? = nil) -> [AgentEvent] {
         var events: [AgentEvent] = []
         if session?.actionableRequestIsStatusPlaceholder == true, let id = session?.actionableRequestID {
             events.append(.actionableStateResolved(ActionableStateResolved(
@@ -134,7 +134,8 @@ public enum CodexAppServerStatusReducer {
             )))
         }
         events.append(.activityUpdated(SessionActivityUpdated(
-            sessionID: threadID, summary: "Codex is working…", phase: .running, timestamp: timestamp
+            sessionID: threadID, summary: "Codex is working…", phase: .running, timestamp: timestamp,
+            isStatusObservation: true, codexTurnID: turnID
         )))
         return events
     }

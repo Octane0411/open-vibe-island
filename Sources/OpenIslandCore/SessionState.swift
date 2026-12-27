@@ -61,15 +61,24 @@ public struct SessionState: Equatable, Sendable {
         let timestamp: Date
         let resolvedRequestID: UUID?
         var resolvedRequestIssuedAt: Date?
+        var completedCodexTurnID: String?
+        var activityCodexTurnID: String?
+        var startsCodexTurn = false
         var isHistoricalRequest = false
         switch event.originalEvent {
         case let .sessionStarted(p): (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .activityUpdated(p):
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
             resolvedRequestIssuedAt = p.resolvedRequestIssuedAt
+            if p.phase == .completed { completedCodexTurnID = p.codexTurnID }
+            else {
+                activityCodexTurnID = p.codexTurnID
+                startsCodexTurn = p.startsNewTurn == true || p.isStatusObservation == true
+            }
         case let .sessionCompleted(p):
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
             resolvedRequestIssuedAt = p.resolvedRequestIssuedAt
+            completedCodexTurnID = p.codexTurnID
         case let .actionableStateResolved(p):
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, p.resolvedRequestID)
             resolvedRequestIssuedAt = p.resolvedRequestIssuedAt
@@ -108,6 +117,10 @@ public struct SessionState: Equatable, Sendable {
         default: return true
         }
         guard let session = sessionsByID[id] else { return true }
+        if let completedCodexTurnID, let currentTurnID = session.completionEvidence?.codexTurnID,
+           completedCodexTurnID != currentTurnID { return false }
+        if let activityCodexTurnID, let currentTurnID = session.completionEvidence?.codexTurnID,
+           activityCodexTurnID != currentTurnID, !startsCodexTurn { return false }
         if let resolvedRequestID, let currentID = session.actionableRequestID,
            currentID != resolvedRequestID, !session.actionableRequestIsStatusPlaceholder {
             guard let resolvedRequestIssuedAt, let currentIssuedAt = session.actionableRequestAt,
@@ -131,8 +144,40 @@ public struct SessionState: Equatable, Sendable {
             || (previous.lastActivityAt ?? .distantPast) > (previous.lastCompletionAt ?? previous.updatedAt)
     }
 
+    /// An exact resolution still retires its controls when its lifecycle update
+    /// is older than state already observed. Never apply its stale clocks or phase.
+    @discardableResult
+    private mutating func retireStaleRequest(_ event: AgentEvent) -> Bool {
+        guard !accepts(event) else { return false }
+        let sessionID: String
+        let requestID: UUID?
+        switch event.originalEvent {
+        case let .activityUpdated(p): (sessionID, requestID) = (p.sessionID, p.resolvedRequestID)
+        case let .sessionCompleted(p): (sessionID, requestID) = (p.sessionID, p.resolvedRequestID)
+        case let .actionableStateResolved(p): (sessionID, requestID) = (p.sessionID, p.resolvedRequestID)
+        default: return false
+        }
+        guard let requestID, var session = sessionsByID[sessionID],
+              session.actionableRequestID == requestID else { return false }
+        session.permissionRequest = nil
+        session.questionPrompt = nil
+        session.actionableRequestAt = nil
+        if session.phase.requiresAttention {
+            // Remove the waiting presentation using the newest lifecycle evidence,
+            // not the stale resolution's requested transition.
+            session.phase = (session.lastCompletionAt ?? .distantPast) >= (session.lastActivityAt ?? .distantPast)
+                ? .completed : .running
+        }
+        upsert(session)
+        return true
+    }
+
     public mutating func apply(_ event: AgentEvent) {
-        guard accepts(event) else { return }
+        guard accepts(event) else {
+            applyRejectedEvent(event)
+            return
+        }
+        recordCompletionEvidence(event, accepted: true)
         switch event.originalEvent {
         case .replayed:
             return // originalEvent removes all replay wrappers.
@@ -166,6 +211,10 @@ public struct SessionState: Equatable, Sendable {
             if let activityAt = context.lastActivityAt,
                activityAt > (existing.lastActivityAt ?? .distantPast) {
                 existing.lastActivityAt = activityAt
+                existing.completionEvidence = context.completionEvidence
+            } else if existing.completionEvidence == nil,
+                      context.lastActivityAt == existing.lastActivityAt {
+                existing.completionEvidence = context.completionEvidence
             }
             upsert(existing)
         case let .sessionStarted(payload):
@@ -220,6 +269,7 @@ public struct SessionState: Equatable, Sendable {
                         previous.lastHeartbeatAt, previous.heartbeatReconnectStartedAt,
                     ].compactMap { $0 }.max() ?? .distantPast
                     let startsNewLifecycle = payload.timestamp > latestSignal
+                    if !startsNewLifecycle { session.completionEvidence = previous.completionEvidence }
                     session.isSessionEnded = previous.isSessionEnded && !startsNewLifecycle
                     session.isHookManaged = previous.isHookManaged
                     session.lastHeartbeatAt = startsNewLifecycle && (payload.tool == .pi || payload.tool == .ohMyPi)
@@ -442,6 +492,65 @@ public struct SessionState: Equatable, Sendable {
             if !resolvesOwnPlaceholder { session.lastActivityAt = payload.timestamp }
             upsert(session)
         }
+    }
+
+    /// Rejected lifecycle transitions can still carry exact cleanup or current
+    /// production-time evidence. Neither effect applies their presentation.
+    @discardableResult
+    public mutating func applyRejectedEvent(_ event: AgentEvent) -> Bool {
+        guard !accepts(event) else { return false }
+        let retired = retireStaleRequest(event)
+        return recordCompletionEvidence(event, accepted: false) || retired
+    }
+
+    @discardableResult
+    private mutating func recordCompletionEvidence(_ event: AgentEvent, accepted: Bool) -> Bool {
+        guard accepted || !event.isReplay else { return false }
+        let id: String
+        let timestamp: Date
+        let turnID: String?
+        let isStatus: Bool
+        var startsNewTurn = false
+        var isCompletion = false
+        switch event.originalEvent {
+        case let .activityUpdated(p) where p.phase != .completed || p.isStatusObservation == true:
+            guard p.resolvedRequestID == nil else { return false }
+            (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, p.codexTurnID, p.isStatusObservation == true)
+            startsNewTurn = p.startsNewTurn == true
+        case let .permissionRequested(p) where p.request.isStatusPlaceholder != true:
+            (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, nil, false)
+        case let .questionAsked(p) where p.prompt.isStatusPlaceholder != true:
+            (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, nil, false)
+        case let .sessionCompleted(p) where accepted && p.codexTurnID != nil:
+            (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, p.codexTurnID, false)
+            isCompletion = true
+        default: return false
+        }
+        guard var session = sessionsByID[id],
+              isStatus || turnID != nil || session.completionEvidence != nil else { return false }
+        var evidence = session.completionEvidence ?? SessionCompletionEvidence(activity: session.lastActivityAt)
+        if isCompletion {
+            evidence.codexTurnID = turnID
+        } else if isStatus {
+            guard accepted else { return false }
+            if let turnID, turnID != evidence.codexTurnID {
+                // A real turn-start identifies a new turn, but its receipt time
+                // cannot supply that turn's production-time activity anchor.
+                evidence = SessionCompletionEvidence(activity: nil, codexTurnID: turnID)
+            }
+        } else {
+            let matchesTurn = turnID != nil && turnID == evidence.codexTurnID
+            guard accepted || matchesTurn || evidence.codexTurnID == nil else { return false }
+            if turnID == nil, evidence.codexTurnID != nil, !startsNewTurn,
+               timestamp < (session.lastActivityAt ?? .distantPast) { return false }
+            guard timestamp.timeIntervalSince1970 >= (evidence.activity ?? -.infinity) else { return false }
+            evidence.activity = timestamp.timeIntervalSince1970
+            if startsNewTurn || turnID != nil { evidence.codexTurnID = turnID }
+        }
+        guard evidence != session.completionEvidence else { return false }
+        session.completionEvidence = evidence
+        upsert(session)
+        return true
     }
 
     public mutating func resolvePermission(
