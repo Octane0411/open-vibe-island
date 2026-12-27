@@ -6,6 +6,118 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct AppModelSessionListTests {
+    @Test
+    func replayedQuestionDoesNotReopenOrReviveDismissedSession() {
+        let model = AppModel()
+        model.suppressFrontmostNotifications = false
+        let now = Date.now
+        var session = AgentSession(id: "dismissed-replay", title: "Dismissed", tool: .hermes,
+                                   phase: .completed, summary: "Dismissed", updatedAt: now)
+        session.isSessionEnded = true
+        session.isProcessAlive = false
+        model.state = SessionState(sessions: [session])
+        model.applyTrackedEvent(.replayed(.questionAsked(QuestionAsked(
+            sessionID: session.id, prompt: QuestionPrompt(title: "Old", options: ["Yes"]),
+            timestamp: now.addingTimeInterval(-1)
+        ))))
+        #expect(model.state.session(id: session.id) == session)
+        #expect(model.notchStatus == .closed)
+    }
+
+    @Test
+    func delayedRolloutReplyReachesAppWithoutRepeatingCompletionNotification() {
+        let model = AppModel()
+        model.suppressFrontmostNotifications = false
+        let now = Date.now
+        model.state = SessionState(sessions: [AgentSession(
+            id: "delayed-rollout", title: "Codex", tool: .codex, phase: .completed,
+            summary: "Turn completed.", updatedAt: now
+        )])
+        for event in CodexRolloutReducer.events(
+            from: nil, to: CodexRolloutSnapshot(
+                summary: "Final reply", phase: .completed, updatedAt: now.addingTimeInterval(-1),
+                lastAssistantMessage: "Final reply", isCompleted: true
+            ), sessionID: "delayed-rollout", transcriptPath: "/tmp/rollout.jsonl"
+        ) {
+            model.applyTrackedEvent(event, ingress: .rollout)
+        }
+        #expect(model.state.session(id: "delayed-rollout")?.codexMetadata?.lastAssistantMessage == "Final reply")
+        #expect(model.state.session(id: "delayed-rollout")?.phase == .completed)
+        #expect(model.notchStatus == .closed)
+    }
+
+    @Test
+    func discoveryAdoptsLifecycleClocksAlongsideItsPhase() throws {
+        let model = AppModel()
+        let now = Date(timeIntervalSince1970: 10_000)
+        model.state = SessionState(sessions: [AgentSession(
+            id: "discovered-clock", title: "Old", tool: .codex, phase: .completed,
+            summary: "Old", updatedAt: now
+        )])
+        let discovered = AgentSession(
+            id: "discovered-clock", title: "New", tool: .codex, phase: .running,
+            summary: "New", updatedAt: now.addingTimeInterval(1)
+        )
+        let merged = try #require(model.discovery.mergeDiscoveredSessions([discovered]).first)
+        #expect(merged.phase == .running)
+        #expect(merged.lastActivityAt == discovered.lastActivityAt)
+        #expect(merged.lastCompletionAt == now)
+    }
+
+    @Test
+    func completionReplayNotifiesOnceAfterPreviouslyCompletedTurn() {
+        let model = AppModel()
+        model.suppressFrontmostNotifications = false
+        let now = Date.now
+        let previous = AgentSession(
+            id: "replayed-turn", title: "Hermes", tool: .hermes,
+            phase: .completed, summary: "Previous turn", updatedAt: now.addingTimeInterval(-10)
+        )
+        model.state = SessionState(sessions: [previous])
+        let baseline = AgentSession(
+            id: previous.id, title: previous.title, tool: .hermes,
+            phase: .running, summary: "New turn", updatedAt: now.addingTimeInterval(-1)
+        )
+        let context = AgentEvent.sessionContextRestored(SessionContextRestored(session: baseline))
+        let completion = AgentEvent.replayed(.sessionCompleted(SessionCompleted(
+            sessionID: previous.id, summary: "New result", timestamp: now
+        )))
+        model.applyTrackedEvent(context)
+        #expect(model.state.session(id: previous.id)?.phase == .completed)
+        model.applyTrackedEvent(completion)
+        #expect(model.notchStatus == .opened)
+        #expect(model.notchOpenReason == .notification)
+        #expect(model.islandSurface == .sessionList(actionableSessionID: previous.id))
+        model.notchClose()
+        model.applyTrackedEvent(context)
+        model.applyTrackedEvent(completion)
+        #expect(model.notchStatus == .closed)
+    }
+
+    @Test
+    func contextRestorationDoesNotMarkExistingSessionAlive() {
+        let model = AppModel()
+        var session = AgentSession(
+            id: "context-only", title: "Existing", tool: .hermes,
+            attachmentState: .detached, phase: .completed,
+            summary: "Ended", updatedAt: Date(timeIntervalSince1970: 5_000)
+        )
+        session.isSessionEnded = true
+        session.isProcessAlive = false
+        session.processNotSeenCount = 9
+        model.state = SessionState(sessions: [session])
+        let lastAction = model.lastActionMessage
+        var baseline = session
+        baseline.isSessionEnded = false
+        baseline.isProcessAlive = true
+        baseline.phase = .waitingForAnswer
+        baseline.questionPrompt = QuestionPrompt(title: "Stale", options: ["Yes"])
+        let event = AgentEvent.sessionContextRestored(SessionContextRestored(session: baseline))
+        model.applyTrackedEvent(event)
+        #expect(model.state.session(id: session.id) == session)
+        #expect(model.lastActionMessage == lastAction)
+        #expect(IslandSurface.notificationSurface(for: event) == nil)
+    }
     init() {
         [
             "appearance.island.v8.stateIndicator",

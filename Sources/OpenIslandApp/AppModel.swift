@@ -659,7 +659,8 @@ final class AppModel {
         },
         isNotificationSessionAlreadyFrontmost: @escaping @Sendable (AgentSession) async -> Bool = { session in
             await ForegroundTerminalSessionProbe().matches(session: session)
-        }
+        },
+        watchRelay: WatchNotificationRelay? = nil
     ) {
         self.terminalJumpAction = terminalJumpAction
         self.isNotificationSessionAlreadyFrontmost = isNotificationSessionAlreadyFrontmost
@@ -691,7 +692,10 @@ final class AppModel {
         notchAppearancePreferences = Self.loadAppearancePreferences(for: .notch)
         topBarAppearancePreferences = Self.loadAppearancePreferences(for: .topBar)
         watchNotificationEnabled = UserDefaults.standard.bool(forKey: Self.watchNotificationEnabledKey)
-        if watchNotificationEnabled {
+        if let watchRelay {
+            self.watchRelay = watchRelay
+            setupWatchRelayCallbacks(watchRelay)
+        } else if watchNotificationEnabled {
             startWatchRelay()
         }
 
@@ -749,8 +753,8 @@ final class AppModel {
         codexAppServer.onStatusMessage = { [weak self] message in
             self?.lastActionMessage = message
         }
-        codexAppServer.isSessionTracked = { [weak self] id in
-            self?.state.session(id: id) != nil
+        codexAppServer.sessionLookup = { [weak self] id in
+            self?.state.session(id: id)
         }
 
         monitoring.syntheticClaudeSessionPrefix = Self.syntheticClaudeSessionPrefix
@@ -1520,9 +1524,8 @@ final class AppModel {
         }
 
         dismissNotificationSurfaceIfPresent(for: sessionID)
-        state.answerQuestion(sessionID: session.id, response: answer)
-        synchronizeSelection()
-        refreshOverlayPlacementIfVisible()
+        // The bridge needs the question identity to publish its resolution.
+        // Keep it until that event arrives, including when sending fails.
 
         send(
             .answerQuestion(sessionID: session.id, response: answer),
@@ -1578,24 +1581,30 @@ final class AppModel {
         updateLastActionMessage: Bool = true,
         ingress: TrackedEventIngress = .bridge
     ) {
+        guard state.accepts(event) else {
+            if case let .sessionCompleted(payload) = event.originalEvent {
+                watchRelay?.notifyLateCompletion(payload, session: state.session(id: payload.sessionID))
+            }
+            return
+        }
+        let deliveredEvent = event
+        let event = event.originalEvent
         if case .sessionHeartbeat = event {
-            state.apply(event)
+            state.apply(deliveredEvent)
+            return
+        }
+        if case .sessionContextRestored = event {
+            state.apply(deliveredEvent)
+            reconcileIslandSurfaceAfterStateChange()
+            synchronizeSelection()
             return
         }
 
-        // Snapshot whether this session was already completed before applying
-        // the event. Used to suppress duplicate/stale completion notifications
-        // (e.g. rollout watcher re-discovering an old completion on startup,
-        // or producing a duplicate sessionCompleted that races with the bridge).
+        // Completion delivery is independent of the displayed phase: a replay
+        // baseline may establish a new turn while retaining the previous card.
         let wasAlreadyCompleted: Bool = {
             guard case let .sessionCompleted(payload) = event else { return false }
-            let previous = state.session(id: payload.sessionID)
-            if previous?.tool == .antigravity,
-               let completedAt = payload.antigravityMetadata?.turn?.completedAt,
-               completedAt != previous?.antigravityMetadata?.turn?.completedAt {
-                return false
-            }
-            return previous?.phase == .completed
+            return !state.isNewCompletion(payload)
         }()
 
         // Guard: don't let rollout events downgrade a session from completed
@@ -1609,9 +1618,9 @@ final class AppModel {
             return
         }
 
-        state.apply(event)
+        state.apply(deliveredEvent)
         reconcileIslandSurfaceAfterStateChange()
-        if ingress == .bridge {
+        if ingress == .bridge && !deliveredEvent.isReplay {
             monitoring.markSessionAttached(for: event)
             monitoring.markSessionProcessAlive(for: event)
         }
@@ -1629,6 +1638,8 @@ final class AppModel {
         if let relay = watchRelay {
             let eventSessionID: String? = {
                 switch event {
+                case .replayed: return nil // Already unwrapped above.
+                case let .sessionContextRestored(p): return p.session.id
                 case let .sessionStarted(p): return p.sessionID
                 case let .activityUpdated(p): return p.sessionID
                 case let .permissionRequested(p): return p.sessionID
@@ -1895,6 +1906,10 @@ final class AppModel {
 
     private func describe(_ event: AgentEvent) -> String {
         switch event {
+        case let .replayed(event):
+            return describe(event)
+        case let .sessionContextRestored(payload):
+            return "Session context restored: \(payload.session.title)"
         case let .sessionStarted(payload):
             return "Session started: \(payload.title)"
         case let .activityUpdated(payload):

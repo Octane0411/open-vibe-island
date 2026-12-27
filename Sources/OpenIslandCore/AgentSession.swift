@@ -222,6 +222,8 @@ public struct PermissionRequest: Equatable, Identifiable, Codable, Sendable {
     public var toolUseID: String?
     public var suggestedUpdates: [ClaudePermissionUpdate]
     public var requiresTerminalApproval: Bool
+    /// A waiting-status hint has no authoritative hook request identity.
+    public var isStatusPlaceholder: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -233,7 +235,8 @@ public struct PermissionRequest: Equatable, Identifiable, Codable, Sendable {
         toolName: String? = nil,
         toolUseID: String? = nil,
         suggestedUpdates: [ClaudePermissionUpdate] = [],
-        requiresTerminalApproval: Bool = false
+        requiresTerminalApproval: Bool = false,
+        isStatusPlaceholder: Bool? = nil
     ) {
         self.id = id
         self.title = title
@@ -245,6 +248,7 @@ public struct PermissionRequest: Equatable, Identifiable, Codable, Sendable {
         self.toolUseID = toolUseID
         self.suggestedUpdates = suggestedUpdates
         self.requiresTerminalApproval = requiresTerminalApproval
+        self.isStatusPlaceholder = isStatusPlaceholder
     }
 }
 
@@ -293,17 +297,20 @@ public struct QuestionPrompt: Equatable, Identifiable, Codable, Sendable {
     public var title: String
     public var options: [String]
     public var questions: [QuestionPromptItem]
+    public var isStatusPlaceholder: Bool?
 
     public init(
         id: UUID = UUID(),
         title: String,
         options: [String],
-        questions: [QuestionPromptItem] = []
+        questions: [QuestionPromptItem] = [],
+        isStatusPlaceholder: Bool? = nil
     ) {
         self.id = id
         self.title = title
         self.options = options
         self.questions = questions
+        self.isStatusPlaceholder = isStatusPlaceholder
     }
 
     public init(
@@ -388,6 +395,23 @@ public enum PermissionResolution: Equatable, Codable, Sendable {
     }
 }
 
+/// Registry records use ISO display dates. Keep lifecycle ordering independent
+/// of that format, including the difference between missing and known clocks.
+public struct SessionLifecycleClock: Equatable, Codable, Sendable {
+    public var activity: TimeInterval?
+    public var completion: TimeInterval?
+
+    public init(session: AgentSession) {
+        activity = session.lastActivityAt?.timeIntervalSince1970
+        completion = session.lastCompletionAt?.timeIntervalSince1970
+    }
+
+    public func restore(into session: inout AgentSession) {
+        session.lastActivityAt = activity.map { Date(timeIntervalSince1970: $0) }
+        session.lastCompletionAt = completion.map { Date(timeIntervalSince1970: $0) }
+    }
+}
+
 public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     public var id: String
     public var title: String
@@ -397,6 +421,11 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     public var phase: SessionPhase
     public var summary: String
     public var updatedAt: Date
+    /// Lifecycle clocks are separate from display metadata and liveness updates.
+    public var lastActivityAt: Date?
+    public var lastCompletionAt: Date?
+    /// The current action's issue time does not move when context is restored.
+    public var actionableRequestAt: Date?
     /// First time this session appeared in local state. Written once and
     /// persisted so the closed-island's right-slot grid can keep a stable
     /// display order regardless of how the panel list is sorted.
@@ -479,9 +508,12 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         self.phase = phase
         self.summary = summary
         self.updatedAt = updatedAt
+        self.lastActivityAt = phase == .completed ? nil : updatedAt
+        self.lastCompletionAt = phase == .completed ? updatedAt : nil
         self.firstSeenAt = firstSeenAt ?? updatedAt
         self.permissionRequest = permissionRequest
         self.questionPrompt = questionPrompt
+        self.actionableRequestAt = permissionRequest != nil || questionPrompt != nil ? updatedAt : nil
         self.jumpTarget = jumpTarget
         self.codexMetadata = codexMetadata
         self.claudeMetadata = claudeMetadata
@@ -502,6 +534,9 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         case phase
         case summary
         case updatedAt
+        case lastActivityAt
+        case lastCompletionAt
+        case actionableRequestAt
         case firstSeenAt
         case permissionRequest
         case questionPrompt
@@ -526,9 +561,18 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         phase = try container.decode(SessionPhase.self, forKey: .phase)
         summary = try container.decode(String.self, forKey: .summary)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lastActivityAt = try container.decodeIfPresent(TimeInterval.self, forKey: .lastActivityAt)
+            .map { Date(timeIntervalSince1970: $0) }
+            ?? (phase == .completed ? nil : updatedAt)
+        lastCompletionAt = try container.decodeIfPresent(TimeInterval.self, forKey: .lastCompletionAt)
+            .map { Date(timeIntervalSince1970: $0) }
+            ?? (phase == .completed ? updatedAt : nil)
         firstSeenAt = try container.decodeIfPresent(Date.self, forKey: .firstSeenAt) ?? updatedAt
         permissionRequest = try container.decodeIfPresent(PermissionRequest.self, forKey: .permissionRequest)
         questionPrompt = try container.decodeIfPresent(QuestionPrompt.self, forKey: .questionPrompt)
+        actionableRequestAt = try container.decodeIfPresent(TimeInterval.self, forKey: .actionableRequestAt)
+            .map { Date(timeIntervalSince1970: $0) }
+            ?? (permissionRequest != nil || questionPrompt != nil ? updatedAt : nil)
         jumpTarget = try container.decodeIfPresent(JumpTarget.self, forKey: .jumpTarget)
         codexMetadata = try container.decodeIfPresent(CodexSessionMetadata.self, forKey: .codexMetadata)
         claudeMetadata = try container.decodeIfPresent(ClaudeSessionMetadata.self, forKey: .claudeMetadata)
@@ -550,6 +594,11 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         try container.encode(phase, forKey: .phase)
         try container.encode(summary, forKey: .summary)
         try container.encode(updatedAt, forKey: .updatedAt)
+        // Registry encoders use second-resolution ISO 8601 for display dates.
+        // Preserve subsecond ordering for lifecycle clocks in every transport.
+        try container.encodeIfPresent(lastActivityAt?.timeIntervalSince1970, forKey: .lastActivityAt)
+        try container.encodeIfPresent(lastCompletionAt?.timeIntervalSince1970, forKey: .lastCompletionAt)
+        try container.encodeIfPresent(actionableRequestAt?.timeIntervalSince1970, forKey: .actionableRequestAt)
         try container.encode(firstSeenAt, forKey: .firstSeenAt)
         try container.encodeIfPresent(permissionRequest, forKey: .permissionRequest)
         try container.encodeIfPresent(questionPrompt, forKey: .questionPrompt)
@@ -566,6 +615,14 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
 }
 
 public extension AgentSession {
+    var actionableRequestID: UUID? {
+        permissionRequest?.id ?? questionPrompt?.id
+    }
+
+    var actionableRequestIsStatusPlaceholder: Bool {
+        permissionRequest?.isStatusPlaceholder == true || questionPrompt?.isStatusPlaceholder == true
+    }
+
     var isDemoSession: Bool {
         origin == .demo
     }
@@ -583,9 +640,11 @@ public extension AgentSession {
         attachmentState = .detached
         if phase != .completed {
             phase = .completed
+            lastCompletionAt = max(lastCompletionAt ?? .distantPast, lastActivityAt ?? updatedAt)
             summary = AntigravityRuntime.disconnectedSummary
             permissionRequest = nil
             questionPrompt = nil
+            actionableRequestAt = nil
             antigravityMetadata?.currentTool = nil
             antigravityMetadata?.currentToolInputPreview = nil
         }

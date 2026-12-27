@@ -1,0 +1,181 @@
+import Foundation
+import Testing
+@testable import OpenIslandCore
+
+struct ReplayIntegrationTests {
+    @Test(arguments: [false, true])
+    func historicalRequestsCannotResurrectNewerState(isQuestion: Bool) throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let completed = AgentSession(
+            id: "history", title: "Finished", tool: .hermes, phase: .completed,
+            summary: "Newer result", updatedAt: now.addingTimeInterval(2)
+        )
+        let requestID = UUID()
+        let request: AgentEvent = isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: completed.id, prompt: QuestionPrompt(
+                id: requestID, title: "Old question", options: ["Yes"]
+            ), timestamp: now))
+            : .permissionRequested(PermissionRequested(sessionID: completed.id, request: PermissionRequest(
+                id: requestID, title: "Old permission", summary: "Old", affectedPath: "/tmp"
+            ), timestamp: now))
+        let replay = AgentEvent.replayed(request)
+        let wire = try BridgeCodec.encodeLine(.event(replay))
+        var buffer = wire
+        var cursor = 0
+        #expect(try BridgeCodec.decodeLines(from: &buffer, scanCursor: &cursor) == [.event(replay)])
+        var state = SessionState(sessions: [completed])
+        state.apply(replay)
+        state.apply(.replayed(.actionableStateResolved(ActionableStateResolved(
+            sessionID: completed.id, summary: "Old resolution", timestamp: now.addingTimeInterval(1),
+            resolvedRequestID: requestID, resolvedRequestIssuedAt: now
+        ))))
+        #expect(state.session(id: completed.id) == completed)
+        // The separate current-pending path is still authoritative, even when
+        // its issue time predates a more recent local completion or dismissal.
+        state.apply(request)
+        #expect(state.session(id: completed.id)?.actionableRequestID == requestID)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func resolutionOrdersActionsByIssueTimeRatherThanDeliveryTime(newerReceiver: Bool, isQuestion: Bool) {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let current = AgentSession(
+            id: "ordered", title: "Pending", tool: .claudeCode,
+            phase: isQuestion ? .waitingForAnswer : .waitingForApproval,
+            summary: "Current", updatedAt: now.addingTimeInterval(newerReceiver ? 3 : 1),
+            permissionRequest: isQuestion ? nil : PermissionRequest(title: "Current", summary: "Current", affectedPath: "/tmp"),
+            questionPrompt: isQuestion ? QuestionPrompt(title: "Current", options: ["Yes"]) : nil
+        )
+        let event = AgentEvent.activityUpdated(SessionActivityUpdated(
+            sessionID: current.id, summary: "Resolved", phase: .running, timestamp: now.addingTimeInterval(4),
+            resolvedRequestID: UUID(), resolvedRequestIssuedAt: now.addingTimeInterval(2)
+        ))
+        var state = SessionState(sessions: [current])
+        // Context may advance the session's activity clock, but must retain
+        // the issue time of an existing request for the identity comparison.
+        var context = current
+        context.lastActivityAt = now.addingTimeInterval(3)
+        state.apply(.sessionContextRestored(SessionContextRestored(session: context)))
+        state.apply(event)
+        #expect(state.session(id: current.id)?.phase == (newerReceiver ? current.phase : .running))
+        #expect((state.session(id: current.id)?.actionableRequestID != nil) == newerReceiver)
+    }
+
+    @Test
+    func rolloutReplyArrivingAfterAppServerCompletionStillUpdatesContent() {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(
+            id: "codex", title: "Codex", tool: .codex, phase: .running,
+            summary: "Working", updatedAt: start,
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Previous reply")
+        )])
+        state.apply(.activityUpdated(SessionActivityUpdated(
+            sessionID: "codex", summary: "Turn completed.", phase: .completed,
+            timestamp: start.addingTimeInterval(3)
+        )))
+        let events = CodexRolloutReducer.events(
+            from: nil,
+            to: CodexRolloutSnapshot(
+                summary: "Final reply", phase: .completed, updatedAt: start.addingTimeInterval(2),
+                lastAssistantMessage: "Final reply", isCompleted: true
+            ),
+            sessionID: "codex", transcriptPath: "/tmp/rollout.jsonl"
+        )
+        for event in events { state.apply(event) }
+        #expect(state.session(id: "codex")?.codexMetadata?.lastAssistantMessage == "Final reply")
+        #expect(state.session(id: "codex")?.phase == .completed)
+        #expect(state.session(id: "codex")?.lastCompletionAt == start.addingTimeInterval(3))
+        #expect(state.session(id: "codex")?.updatedAt == start.addingTimeInterval(3))
+    }
+
+    @Test
+    func rolloutExceptionDoesNotRelaxHistoricalOrOtherMetadataFreshness() throws {
+        let timestamp = Date(timeIntervalSince1970: 10_000)
+        let session = AgentSession(
+            id: "metadata", title: "Completed", tool: .codex, phase: .completed,
+            summary: "Current result", updatedAt: timestamp,
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Current reply")
+        )
+        let metadata = SessionMetadataUpdated(
+            sessionID: session.id, codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Old reply"),
+            timestamp: timestamp.addingTimeInterval(-1)
+        )
+        // Older wire payloads omit the optional source and retain the guard.
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+        let legacy = try decoder.decode(SessionMetadataUpdated.self, from: encoder.encode(metadata))
+        #expect(legacy.source == nil)
+        var rollout = metadata
+        rollout.source = .rollout
+        let events: [AgentEvent] = [
+            .sessionMetadataUpdated(legacy),
+            .replayed(.sessionMetadataUpdated(rollout)),
+            .hermesSessionMetadataUpdated(HermesSessionMetadataUpdated(
+                sessionID: session.id, hermesMetadata: HermesSessionMetadata(),
+                timestamp: metadata.timestamp
+            ))
+        ]
+        for event in events {
+            var state = SessionState(sessions: [session])
+            #expect(!state.accepts(event))
+            state.apply(event)
+            #expect(state.session(id: session.id) == session)
+        }
+    }
+
+    @Test(arguments: [AgentTool.codex, .claudeCode, .openCode, .cursor, .pi])
+    func actualRegistryRoundTripsLifecycleHistory(tool: AgentTool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = root.appendingPathComponent("sessions.json")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var session = AgentSession(
+            id: "persisted", title: "Persisted", tool: tool, phase: .running,
+            summary: "Next turn", updatedAt: Date(timeIntervalSince1970: 10_000.875)
+        )
+        session.lastActivityAt = Date(timeIntervalSince1970: 10_000.625)
+        session.lastCompletionAt = Date(timeIntervalSince1970: 10_000.125)
+        let restored: AgentSession
+        switch tool {
+        case .codex:
+            let store = CodexSessionStore(fileURL: file)
+            try store.save([CodexTrackedSessionRecord(session: session)])
+            restored = try #require(store.load().first).restorableSession
+        case .claudeCode:
+            let store = ClaudeSessionRegistry(fileURL: file)
+            try store.save([ClaudeTrackedSessionRecord(session: session)])
+            restored = try #require(store.load().first).restorableSession
+        case .openCode:
+            let store = OpenCodeSessionRegistry(fileURL: file)
+            try store.save([OpenCodeTrackedSessionRecord(session: session)])
+            restored = try #require(store.load().first).restorableSession
+        case .cursor:
+            let store = CursorSessionRegistry(fileURL: file)
+            try store.save([CursorTrackedSessionRecord(session: session)])
+            restored = try #require(store.load().first).restorableSession
+        default:
+            let store = PiSessionRegistry(fileURL: file)
+            try store.save([PiTrackedSessionRecord(session: session)])
+            restored = try #require(store.load().first).restorableSession(at: .now)
+        }
+        #expect(restored.lastActivityAt == session.lastActivityAt)
+        #expect(restored.lastCompletionAt == session.lastCompletionAt)
+
+        // Load an actual old-format file, not a new record with nil clocks.
+        let legacy = Data("""
+        [{"sessionID":"legacy","title":"Legacy","tool":"pi","attachmentState":"stale",
+          "summary":"Working","phase":"running","updatedAt":"1970-01-01T00:16:40Z"}]
+        """.utf8)
+        try legacy.write(to: file)
+        let legacySession: AgentSession
+        switch tool {
+        case .codex: legacySession = try #require(CodexSessionStore(fileURL: file).load().first).restorableSession
+        case .claudeCode: legacySession = try #require(ClaudeSessionRegistry(fileURL: file).load().first).restorableSession
+        case .openCode: legacySession = try #require(OpenCodeSessionRegistry(fileURL: file).load().first).restorableSession
+        case .cursor: legacySession = try #require(CursorSessionRegistry(fileURL: file).load().first).restorableSession
+        default: legacySession = try #require(PiSessionRegistry(fileURL: file).load().first).restorableSession(at: .now)
+        }
+        #expect(legacySession.lastActivityAt == Date(timeIntervalSince1970: 1_000))
+        #expect(legacySession.lastCompletionAt == nil)
+        #expect(try Data(contentsOf: file) == legacy)
+    }
+}

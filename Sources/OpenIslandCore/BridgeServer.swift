@@ -15,6 +15,7 @@ public final class BridgeServer: @unchecked Sendable {
     private struct PendingApproval {
         let clientID: UUID
         let hookEventName: CodexHookEventName
+        let session: AgentSession?
     }
 
     private struct PendingClaudeToolContext {
@@ -43,6 +44,7 @@ public final class BridgeServer: @unchecked Sendable {
 
         let clientID: UUID
         let kind: Kind
+        let session: AgentSession?
     }
 
     private struct PendingOpenCodeInteraction {
@@ -53,6 +55,7 @@ public final class BridgeServer: @unchecked Sendable {
 
         let clientID: UUID
         let kind: Kind
+        let session: AgentSession?
     }
 
     private struct Listener {
@@ -387,24 +390,7 @@ public final class BridgeServer: @unchecked Sendable {
                     phase = .completed
                 }
 
-                emit(
-                    phase == .completed
-                        ? .sessionCompleted(
-                            SessionCompleted(
-                                sessionID: sessionID,
-                                summary: summary,
-                                timestamp: .now
-                            )
-                        )
-                        : .activityUpdated(
-                            SessionActivityUpdated(
-                                sessionID: sessionID,
-                                summary: summary,
-                                phase: phase,
-                                timestamp: .now
-                            )
-                        )
-                )
+                emitResolution(sessionID: sessionID, summary: summary, phase: phase)
 
                 send(.response(.cursorHookDirective(directive)), to: interaction.clientID)
                 send(.response(.acknowledged), to: clientID)
@@ -436,25 +422,12 @@ public final class BridgeServer: @unchecked Sendable {
                 return "Permission denied in Open Island."
             }()
 
-            localState.resolvePermission(sessionID: sessionID, resolution: resolution)
-            broadcast([.event(
-                resolution.isApproved
-                    ? .activityUpdated(
-                        SessionActivityUpdated(
-                            sessionID: sessionID,
-                            summary: approvedSummary,
-                            phase: .running,
-                            timestamp: .now
-                        )
-                    )
-                    : .sessionCompleted(
-                        SessionCompleted(
-                            sessionID: sessionID,
-                            summary: deniedSummary,
-                            timestamp: .now
-                        )
-                    )
-            )])
+            emitResolution(
+                sessionID: sessionID,
+                summary: resolution.isApproved ? approvedSummary : deniedSummary,
+                phase: resolution.isApproved ? .running : .completed,
+                session: pendingApproval.session
+            )
             resolvePendingApproval(sessionID: sessionID, resolution: resolution)
             send(.response(.acknowledged), to: clientID)
 
@@ -471,19 +444,15 @@ public final class BridgeServer: @unchecked Sendable {
                 return
             }
 
+            guard let prompt = localState.session(id: sessionID)?.questionPrompt else {
+                send(.response(.acknowledged), to: clientID)
+                return
+            }
+
             let summary = response.displaySummary.isEmpty
                 ? "Answered the question."
                 : "Answered: \(response.displaySummary)"
-            emit(
-                .activityUpdated(
-                    SessionActivityUpdated(
-                        sessionID: sessionID,
-                        summary: summary,
-                        phase: .running,
-                        timestamp: .now
-                    )
-                )
-            )
+            emitResolution(sessionID: sessionID, summary: summary, phase: .running, requestID: prompt.id)
             send(.response(.acknowledged), to: clientID)
 
         case let .processCodexHook(payload):
@@ -589,7 +558,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingApprovals[payload.sessionID] = PendingApproval(
                 clientID: clientID,
-                hookEventName: .preToolUse
+                hookEventName: .preToolUse,
+                session: localState.session(id: payload.sessionID)
             )
 
         case .permissionRequest:
@@ -617,7 +587,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingApprovals[payload.sessionID] = PendingApproval(
                 clientID: clientID,
-                hookEventName: .permissionRequest
+                hookEventName: .permissionRequest,
+                session: localState.session(id: payload.sessionID)
             )
 
         case .postToolUse:
@@ -780,7 +751,8 @@ public final class BridgeServer: @unchecked Sendable {
 
                 pendingClaudeInteractions[payload.sessionID] = PendingClaudeInteraction(
                     clientID: clientID,
-                    kind: .question(payload, prompt)
+                    kind: .question(payload, prompt),
+                    session: localState.session(id: payload.sessionID)
                 )
             } else {
                 let suggestions = payload.permissionSuggestions ?? []
@@ -806,7 +778,8 @@ public final class BridgeServer: @unchecked Sendable {
 
                 pendingClaudeInteractions[payload.sessionID] = PendingClaudeInteraction(
                     clientID: clientID,
-                    kind: .permission(payload)
+                    kind: .permission(payload),
+                    session: localState.session(id: payload.sessionID)
                 )
             }
 
@@ -1182,7 +1155,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingOpenCodeInteractions[payload.sessionID] = PendingOpenCodeInteraction(
                 clientID: clientID,
-                kind: .permission(payload)
+                kind: .permission(payload),
+                session: localState.session(id: payload.sessionID)
             )
 
         case .questionAsked:
@@ -1202,7 +1176,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingOpenCodeInteractions[payload.sessionID] = PendingOpenCodeInteraction(
                 clientID: clientID,
-                kind: .question(payload)
+                kind: .question(payload),
+                session: localState.session(id: payload.sessionID)
             )
 
         case .stop:
@@ -2728,7 +2703,7 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func clearStaleOpenCodeInteractionIfNeeded(for sessionID: String) {
-        guard pendingOpenCodeInteractions.removeValue(forKey: sessionID) != nil else {
+        guard let pending = pendingOpenCodeInteractions.removeValue(forKey: sessionID) else {
             return
         }
 
@@ -2737,9 +2712,10 @@ public final class BridgeServer: @unchecked Sendable {
                 ActionableStateResolved(
                     sessionID: sessionID,
                     summary: "Approval was handled outside Open Island.",
-                    timestamp: .now
+                    timestamp: .now,
+                    resolvedRequestID: pending.session?.actionableRequestID
                 )
-            )
+            ), fallback: pending.session
         )
     }
 
@@ -3013,23 +2989,9 @@ public final class BridgeServer: @unchecked Sendable {
             phase = .completed
         }
 
-        emit(
-            phase == .completed
-                ? .sessionCompleted(
-                    SessionCompleted(
-                        sessionID: sessionID,
-                        summary: summary,
-                        timestamp: .now
-                    )
-                )
-                : .activityUpdated(
-                    SessionActivityUpdated(
-                        sessionID: sessionID,
-                        summary: summary,
-                        phase: phase,
-                        timestamp: .now
-                    )
-                )
+        emitResolution(
+            sessionID: sessionID, summary: summary, phase: phase,
+            session: pendingInteraction.session
         )
 
         send(.response(.openCodeHookDirective(directive)), to: pendingInteraction.clientID)
@@ -3039,24 +3001,20 @@ public final class BridgeServer: @unchecked Sendable {
         sessionID: String,
         response: QuestionPromptResponse
     ) {
-        guard let pendingInteraction = pendingOpenCodeInteractions.removeValue(forKey: sessionID) else {
+        guard let pendingInteraction = pendingOpenCodeInteractions[sessionID],
+              case .question = pendingInteraction.kind else {
             return
         }
+        pendingOpenCodeInteractions.removeValue(forKey: sessionID)
 
         let answerText = response.rawAnswer ?? response.displaySummary
         let summary = answerText.isEmpty
             ? "Answered OpenCode's question."
             : "Answered: \(answerText)"
 
-        emit(
-            .activityUpdated(
-                SessionActivityUpdated(
-                    sessionID: sessionID,
-                    summary: summary,
-                    phase: .running,
-                    timestamp: .now
-                )
-            )
+        emitResolution(
+            sessionID: sessionID, summary: summary, phase: .running,
+            session: pendingInteraction.session
         )
 
         send(
@@ -3066,7 +3024,7 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func clearStaleClaudeInteractionIfNeeded(for sessionID: String) {
-        guard pendingClaudeInteractions.removeValue(forKey: sessionID) != nil else {
+        guard let pending = pendingClaudeInteractions.removeValue(forKey: sessionID) else {
             return
         }
 
@@ -3075,9 +3033,10 @@ public final class BridgeServer: @unchecked Sendable {
                 ActionableStateResolved(
                     sessionID: sessionID,
                     summary: "Approval was handled outside Open Island.",
-                    timestamp: .now
+                    timestamp: .now,
+                    resolvedRequestID: pending.session?.actionableRequestID
                 )
-            )
+            ), fallback: pending.session
         )
     }
 
@@ -3807,23 +3766,9 @@ public final class BridgeServer: @unchecked Sendable {
             phase = .completed
         }
 
-        emit(
-            phase == .completed
-                ? .sessionCompleted(
-                    SessionCompleted(
-                        sessionID: sessionID,
-                        summary: summary,
-                        timestamp: .now
-                    )
-                )
-                : .activityUpdated(
-                    SessionActivityUpdated(
-                        sessionID: sessionID,
-                        summary: summary,
-                        phase: phase,
-                        timestamp: .now
-                    )
-                )
+        emitResolution(
+            sessionID: sessionID, summary: summary, phase: phase,
+            session: pendingInteraction.session
         )
 
         send(.response(.claudeHookDirective(directive)), to: pendingInteraction.clientID)
@@ -3833,13 +3778,14 @@ public final class BridgeServer: @unchecked Sendable {
         sessionID: String,
         response: QuestionPromptResponse
     ) {
-        guard let pendingInteraction = pendingClaudeInteractions.removeValue(forKey: sessionID) else {
+        guard let pendingInteraction = pendingClaudeInteractions[sessionID] else {
             return
         }
 
         guard case let .question(payload, prompt) = pendingInteraction.kind else {
             return
         }
+        pendingClaudeInteractions.removeValue(forKey: sessionID)
 
         let updatedInput = mergedClaudeQuestionInput(
             payload: payload,
@@ -3850,15 +3796,9 @@ public final class BridgeServer: @unchecked Sendable {
             ? "Answered \(payload.resolvedAgentTool.displayName)'s questions."
             : "Answered: \(response.displaySummary)"
 
-        emit(
-            .activityUpdated(
-                SessionActivityUpdated(
-                    sessionID: sessionID,
-                    summary: summary,
-                    phase: .running,
-                    timestamp: .now
-                )
-            )
+        emitResolution(
+            sessionID: sessionID, summary: summary, phase: .running,
+            requestID: prompt.id, session: pendingInteraction.session
         )
 
         send(
@@ -3924,13 +3864,113 @@ public final class BridgeServer: @unchecked Sendable {
         return .object(updatedObject)
     }
 
-    private func emit(_ event: AgentEvent) {
+    private func emitResolution(
+        sessionID: String, summary: String, phase: SessionPhase,
+        requestID: UUID? = nil, session: AgentSession? = nil
+    ) {
+        guard let requestID = requestID ?? session?.actionableRequestID
+            ?? localState.session(id: sessionID)?.actionableRequestID else { return }
+        let requestContext = session ?? localState.session(id: sessionID)
+        let issuedAt = requestContext?.actionableRequestID == requestID ? requestContext?.actionableRequestAt : nil
+        let timestamp = Date.now
+        if phase == .completed {
+            emit(.sessionCompleted(SessionCompleted(
+                sessionID: sessionID, summary: summary, timestamp: timestamp,
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt
+            )), fallback: session)
+        } else {
+            emit(.activityUpdated(SessionActivityUpdated(
+                sessionID: sessionID, summary: summary, phase: phase, timestamp: timestamp,
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt
+            )), fallback: session)
+        }
+    }
+
+    private func emit(_ event: AgentEvent, fallback: AgentSession? = nil) {
+        let current = localState.session(id: registrationSessionID(event))
+        var baseline = current ?? fallback
+        // An app snapshot can predate the pending hook. Prefer the saved action
+        // in that case, while still incorporating discovery's context repairs.
+        if let current, let fallback, let issuedAt = fallback.actionableRequestAt,
+           issuedAt > max(current.lastActivityAt ?? .distantPast, current.lastCompletionAt ?? .distantPast) {
+            baseline = replayContext(fallback)
+        }
+        var event = event
+        if case var .actionableStateResolved(payload) = event {
+            if payload.resolvedRequestID == nil {
+                guard let requestID = baseline?.actionableRequestID else { return }
+                payload.resolvedRequestID = requestID
+            }
+            let requestContext = fallback ?? baseline
+            if requestContext?.actionableRequestID == payload.resolvedRequestID {
+                payload.resolvedRequestIssuedAt = requestContext?.actionableRequestAt
+            }
+            event = .actionableStateResolved(payload)
+        }
+        if let baseline, baseline != current {
+            localState.apply(.sessionContextRestored(SessionContextRestored(session: baseline)))
+        }
         localState.apply(event)
         broadcast([.event(event)])
     }
 
     private func hasSession(id: String) -> Bool {
         localState.session(id: id) != nil || localState.session(id: id) != nil
+    }
+
+    private func registrationSessionID(_ event: AgentEvent) -> String {
+        switch event {
+        case let .replayed(event): return registrationSessionID(event)
+        case let .sessionContextRestored(payload): return payload.session.id
+        case let .sessionStarted(payload): return payload.sessionID
+        case let .activityUpdated(payload): return payload.sessionID
+        case let .permissionRequested(payload): return payload.sessionID
+        case let .questionAsked(payload): return payload.sessionID
+        case let .sessionCompleted(payload): return payload.sessionID
+        case let .jumpTargetUpdated(payload): return payload.sessionID
+        case let .sessionMetadataUpdated(payload): return payload.sessionID
+        case let .claudeSessionMetadataUpdated(payload): return payload.sessionID
+        case let .geminiSessionMetadataUpdated(payload): return payload.sessionID
+        case let .openCodeSessionMetadataUpdated(payload): return payload.sessionID
+        case let .cursorSessionMetadataUpdated(payload): return payload.sessionID
+        case let .piSessionMetadataUpdated(payload): return payload.sessionID
+        case let .hermesSessionMetadataUpdated(payload): return payload.sessionID
+        case let .sessionHeartbeat(payload): return payload.sessionID
+        case let .actionableStateResolved(payload): return payload.sessionID
+        }
+    }
+
+    private func replayTarget(_ retained: JumpTarget?, snapshot: JumpTarget?) -> JumpTarget? {
+        guard var target = retained else { return snapshot }
+        guard let snapshot else { return target }
+        if target.terminalApp.caseInsensitiveCompare("Unknown") == .orderedSame,
+           snapshot.terminalApp.caseInsensitiveCompare("Unknown") != .orderedSame {
+            target = snapshot
+        }
+        guard target.terminalApp == snapshot.terminalApp else { return target }
+        target.terminalSessionID = target.terminalSessionID ?? snapshot.terminalSessionID
+        target.terminalTTY = target.terminalTTY ?? snapshot.terminalTTY
+        target.warpPaneUUID = target.warpPaneUUID ?? snapshot.warpPaneUUID
+        target.codexThreadID = target.codexThreadID ?? snapshot.codexThreadID
+        target.tmuxTarget = target.tmuxTarget ?? snapshot.tmuxTarget
+        target.tmuxSocketPath = target.tmuxSocketPath ?? snapshot.tmuxSocketPath
+        return target
+    }
+
+    private func replayContext(_ retained: AgentSession) -> AgentSession {
+        guard let current = localState.session(id: retained.id) else { return retained }
+        var session = retained
+        session.jumpTarget = replayTarget(retained.jumpTarget, snapshot: current.jumpTarget)
+        SessionState.refreshCodexAppClassification(for: &session)
+        session.codexMetadata = retained.codexMetadata ?? current.codexMetadata
+        session.claudeMetadata = retained.claudeMetadata ?? current.claudeMetadata
+        session.geminiMetadata = retained.geminiMetadata ?? current.geminiMetadata
+        session.openCodeMetadata = retained.openCodeMetadata ?? current.openCodeMetadata
+        session.cursorMetadata = retained.cursorMetadata ?? current.cursorMetadata
+        session.piMetadata = retained.piMetadata ?? current.piMetadata
+        session.hermesMetadata = retained.hermesMetadata ?? current.hermesMetadata
+        session.antigravityMetadata = retained.antigravityMetadata ?? current.antigravityMetadata
+        return session
     }
 
     private func send(_ envelope: BridgeEnvelope, to clientID: UUID) {
@@ -3967,15 +4007,16 @@ public final class BridgeServer: @unchecked Sendable {
         }
 
         for sessionID in pendingSessionIDs {
-            pendingApprovals.removeValue(forKey: sessionID)
+            let pending = pendingApprovals.removeValue(forKey: sessionID)
             emit(
                 .actionableStateResolved(
                     ActionableStateResolved(
                         sessionID: sessionID,
                         summary: "Hook process disconnected.",
-                        timestamp: .now
+                        timestamp: .now,
+                        resolvedRequestID: pending?.session?.actionableRequestID
                     )
-                )
+                ), fallback: pending?.session
             )
         }
 
@@ -3985,15 +4026,16 @@ public final class BridgeServer: @unchecked Sendable {
         }
 
         for sessionID in pendingClaudeSessionIDs {
-            pendingClaudeInteractions.removeValue(forKey: sessionID)
+            let pending = pendingClaudeInteractions.removeValue(forKey: sessionID)
             emit(
                 .actionableStateResolved(
                     ActionableStateResolved(
                         sessionID: sessionID,
                         summary: "Hook process disconnected.",
-                        timestamp: .now
+                        timestamp: .now,
+                        resolvedRequestID: pending?.session?.actionableRequestID
                     )
-                )
+                ), fallback: pending?.session
             )
         }
 
@@ -4003,15 +4045,16 @@ public final class BridgeServer: @unchecked Sendable {
         }
 
         for sessionID in pendingOpenCodeSessionIDs {
-            pendingOpenCodeInteractions.removeValue(forKey: sessionID)
+            let pending = pendingOpenCodeInteractions.removeValue(forKey: sessionID)
             emit(
                 .actionableStateResolved(
                     ActionableStateResolved(
                         sessionID: sessionID,
                         summary: "Plugin process disconnected.",
-                        timestamp: .now
+                        timestamp: .now,
+                        resolvedRequestID: pending?.session?.actionableRequestID
                     )
-                )
+                ), fallback: pending?.session
             )
         }
 

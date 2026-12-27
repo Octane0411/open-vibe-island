@@ -5,6 +5,204 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+
+    @Test(arguments: [false, true], [false, true])
+    func resolutionMatchesOnlyItsOwnRequest(isQuestion: Bool, denied: Bool) throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let requestID = UUID()
+        let permission = PermissionRequest(id: requestID, title: "Approve", summary: "Tool", affectedPath: "/tmp")
+        let question = QuestionPrompt(id: requestID, title: "Choose", options: ["Yes"])
+        let pending = AgentSession(
+            id: "resolution", title: "Pending", tool: .claudeCode,
+            phase: isQuestion ? .waitingForAnswer : .waitingForApproval, summary: "Pending",
+            updatedAt: now, permissionRequest: isQuestion ? nil : permission,
+            questionPrompt: isQuestion ? question : nil
+        )
+        let event: AgentEvent = denied
+            ? .sessionCompleted(SessionCompleted(
+                sessionID: pending.id, summary: "Denied", timestamp: now.addingTimeInterval(1),
+                resolvedRequestID: requestID
+            ))
+            : .activityUpdated(SessionActivityUpdated(
+                sessionID: pending.id, summary: "Resolved", phase: .running, timestamp: now.addingTimeInterval(1),
+                resolvedRequestID: requestID
+            ))
+        let decoded = try JSONDecoder().decode(AgentEvent.self, from: JSONEncoder().encode(event))
+        #expect(decoded == event)
+        var state = SessionState(sessions: [pending])
+        state.apply(decoded)
+        #expect(state.session(id: pending.id)?.phase == (denied ? .completed : .running))
+        #expect(state.session(id: pending.id)?.actionableRequestID == nil)
+        let resolved = state
+        state.apply(decoded)
+        #expect(state == resolved)
+
+        // A different request is protected even when it predates the delivery.
+        var different = pending
+        if isQuestion { different.questionPrompt?.id = UUID() }
+        else { different.permissionRequest?.id = UUID() }
+        state = SessionState(sessions: [different])
+        #expect(!state.accepts(decoded))
+        state.apply(decoded)
+        #expect(state.session(id: pending.id) == different)
+
+        let disconnected = AgentEvent.actionableStateResolved(ActionableStateResolved(
+            sessionID: pending.id, summary: "Disconnected", timestamp: now.addingTimeInterval(2),
+            resolvedRequestID: requestID
+        ))
+        state.apply(disconnected)
+        #expect(state.session(id: pending.id) == different)
+        state = SessionState(sessions: [pending])
+        state.apply(disconnected)
+        #expect(state.session(id: pending.id)?.phase == .running)
+        #expect(state.session(id: pending.id)?.actionableRequestID == nil)
+
+        // A delayed resolution cannot overwrite a later turn without a card.
+        state.apply(.activityUpdated(SessionActivityUpdated(
+            sessionID: pending.id, summary: "New turn", phase: .running, timestamp: now.addingTimeInterval(3)
+        )))
+        let newer = state
+        state.apply(decoded)
+        #expect(state == newer)
+        #expect(state.session(id: pending.id)?.actionableRequestID == nil)
+    }
+
+    @Test
+    func completionProgressSurvivesMetadataPersistenceAndReplay() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let session = AgentSession(id: "turns", title: "Turn A", tool: .hermes,
+                                   phase: .completed, summary: "A", updatedAt: now)
+        var state = SessionState(sessions: [session])
+        var baseline = AgentSession(id: session.id, title: "Turn B", tool: .hermes,
+                                    phase: .running, summary: "B", updatedAt: now.addingTimeInterval(1))
+        // Display metadata can be newer than the lifecycle it describes.
+        baseline.updatedAt = now.addingTimeInterval(50)
+        state.apply(.sessionContextRestored(SessionContextRestored(session: baseline)))
+        #expect(state.session(id: session.id)?.phase == .completed)
+        let completion = SessionCompleted(sessionID: session.id, summary: "B complete", timestamp: now.addingTimeInterval(2))
+        #expect(state.isNewCompletion(completion))
+        state.apply(.sessionCompleted(completion))
+        #expect(!state.isNewCompletion(completion))
+        var duplicate = completion
+        duplicate.timestamp = now.addingTimeInterval(3)
+        #expect(!state.isNewCompletion(duplicate))
+        state.apply(.sessionCompleted(duplicate))
+        state.apply(.sessionContextRestored(SessionContextRestored(session: baseline)))
+        #expect(!state.isNewCompletion(completion))
+        let saved = try #require(state.session(id: session.id))
+        let decoded = try JSONDecoder().decode(AgentSession.self, from: JSONEncoder().encode(saved))
+        #expect(decoded.lastActivityAt == saved.lastActivityAt)
+        #expect(decoded.lastCompletionAt == saved.lastCompletionAt)
+        state = SessionState(sessions: [decoded])
+        #expect(!state.isNewCompletion(duplicate))
+        state.apply(.activityUpdated(SessionActivityUpdated(
+            sessionID: session.id, summary: "Still completed", phase: .completed, timestamp: now.addingTimeInterval(3.5)
+        )))
+        #expect(!state.isNewCompletion(SessionCompleted(
+            sessionID: session.id, summary: "Repeated stop", timestamp: now.addingTimeInterval(3.75)
+        )))
+        state.apply(.activityUpdated(SessionActivityUpdated(
+            sessionID: session.id, summary: "Turn C", phase: .running, timestamp: now.addingTimeInterval(4)
+        )))
+        let beforeStaleCompletion = state
+        #expect(!state.accepts(.sessionCompleted(duplicate)))
+        state.apply(.sessionCompleted(duplicate))
+        #expect(state == beforeStaleCompletion)
+        #expect(state.isNewCompletion(SessionCompleted(
+            sessionID: session.id, summary: "C complete", timestamp: now.addingTimeInterval(5)
+        )))
+    }
+
+    @Test
+    func legacySessionAndResolutionPayloadsStillDecode() throws {
+        let data = Data("""
+        {"id":"legacy","title":"Legacy","tool":"hermes","phase":"completed","summary":"Done","updatedAt":100}
+        """.utf8)
+        let session = try JSONDecoder().decode(AgentSession.self, from: data)
+        #expect(session.lastActivityAt == nil)
+        #expect(session.lastCompletionAt == session.updatedAt)
+        let resolution = try JSONDecoder().decode(SessionActivityUpdated.self, from: Data("""
+        {"sessionID":"legacy","summary":"Working","phase":"running","timestamp":101}
+        """.utf8))
+        #expect(resolution.resolvedRequestID == nil)
+        var state = SessionState(sessions: [session])
+        state.apply(.activityUpdated(resolution))
+        #expect(state.session(id: session.id)?.phase == .running)
+    }
+
+    @Test
+    func registryDateStrategyPreservesSubsecondCompletionOrdering() throws {
+        let baseline = AgentSession(
+            id: "subsecond", title: "Fast turn", tool: .hermes,
+            phase: .running, summary: "Working", updatedAt: Date(timeIntervalSince1970: 10_000.25)
+        )
+        let completion = SessionCompleted(
+            sessionID: baseline.id, summary: "Done", timestamp: Date(timeIntervalSince1970: 10_000.75)
+        )
+        var state = SessionState(sessions: [baseline])
+        state.apply(.sessionCompleted(completion))
+        let saved = try #require(state.session(id: baseline.id))
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let restored = try decoder.decode(AgentSession.self, from: encoder.encode(saved))
+        #expect(restored.lastActivityAt == saved.lastActivityAt)
+        #expect(restored.lastCompletionAt == saved.lastCompletionAt)
+        state = SessionState(sessions: [restored])
+        state.apply(.sessionContextRestored(SessionContextRestored(session: baseline)))
+        #expect(!state.isNewCompletion(completion))
+        var newTurn = baseline
+        newTurn.lastActivityAt = Date(timeIntervalSince1970: 10_000.875)
+        state.apply(.sessionContextRestored(SessionContextRestored(session: newTurn)))
+        #expect(state.isNewCompletion(SessionCompleted(
+            sessionID: baseline.id, summary: "Next", timestamp: Date(timeIntervalSince1970: 10_001)
+        )))
+    }
+
+    @Test
+    func contextRestorationRoundTripsRuntimeStateAndPreservesExistingDecisions() throws {
+        let now = Date(timeIntervalSince1970: 5_000)
+        var baseline = AgentSession(
+            id: "restore-state", title: "Baseline", tool: .pi, origin: .live,
+            attachmentState: .detached, phase: .waitingForAnswer, summary: "Question",
+            updatedAt: now, firstSeenAt: now.addingTimeInterval(-100),
+            questionPrompt: QuestionPrompt(title: "Old question", options: ["Yes"])
+        )
+        baseline.isRemote = true
+        baseline.isHookManaged = true
+        baseline.isSessionEnded = true
+        baseline.isProcessAlive = false
+        baseline.processNotSeenCount = 5
+        baseline.lastHeartbeatAt = now.addingTimeInterval(-20)
+        baseline.heartbeatReconnectStartedAt = now.addingTimeInterval(-10)
+        let event = AgentEvent.sessionContextRestored(SessionContextRestored(session: baseline))
+        let encoded = try JSONEncoder().encode(event)
+        let decoded = try JSONDecoder().decode(AgentEvent.self, from: encoded)
+        #expect(decoded == event)
+        var absent = SessionState()
+        absent.apply(decoded)
+        #expect(absent.session(id: baseline.id) == baseline)
+
+        var existing = baseline
+        existing.title = "Newer title"
+        existing.questionPrompt = nil
+        existing.phase = .completed
+        existing.updatedAt = now.addingTimeInterval(100)
+        existing.processNotSeenCount = 8
+        var state = SessionState(sessions: [existing])
+        state.apply(decoded)
+        state.apply(decoded)
+        #expect(state.session(id: existing.id) == existing)
+
+        state.apply(.sessionStarted(SessionStarted(
+            sessionID: existing.id, title: "Real start", tool: .pi,
+            summary: "New run", timestamp: now.addingTimeInterval(200)
+        )))
+        #expect(state.session(id: existing.id)?.isSessionEnded == false)
+        #expect(state.session(id: existing.id)?.isProcessAlive == true)
+        #expect(state.session(id: existing.id)?.phase == .running)
+    }
     /// Completed Codex CLI sessions outside Codex.app should age out even while Codex.app is running.
     @Test
     func completedCodexCLISessionEndsEvenWhenCodexAppIsRunning() {
@@ -821,6 +1019,9 @@ struct SessionStateTests {
         #expect(questionEvent.questionPrompt?.questions.first?.question == "Which notification treatment should this session use?")
         #expect(questionEvent.questionPrompt?.questions.first?.options.map(\.label) == ["Inline choices", "Jump back"])
         #expect(questionEvent.questionPrompt?.questions.first?.options.first?.description == "Answer directly in the island")
+        var receiver = SessionState()
+        receiver.apply(startedEvent)
+        receiver.apply(questionEvent)
 
         try await observer.send(
             .answerQuestion(
@@ -833,6 +1034,10 @@ struct SessionStateTests {
         let response = try await responseTask
 
         #expect(activityEvent.activityUpdate?.summary == "Answered: Inline choices")
+        #expect(activityEvent.activityUpdate?.resolvedRequestID == questionEvent.questionPrompt?.id)
+        receiver.apply(activityEvent)
+        #expect(receiver.session(id: payload.sessionID)?.phase == .running)
+        #expect(receiver.session(id: payload.sessionID)?.questionPrompt == nil)
         #expect(response == .openCodeHookDirective(.answer(text: "Inline choices")))
     }
 

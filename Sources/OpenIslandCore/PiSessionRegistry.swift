@@ -9,6 +9,7 @@ public struct PiTrackedSessionRecord: Equatable, Codable, Sendable {
     public var summary: String
     public var phase: SessionPhase
     public var updatedAt: Date
+    public var lifecycleClock: SessionLifecycleClock? = nil
     public var firstSeenAt: Date?
     public var jumpTarget: JumpTarget?
     public var piMetadata: PiSessionMetadata?
@@ -25,10 +26,11 @@ public struct PiTrackedSessionRecord: Equatable, Codable, Sendable {
         firstSeenAt = session.firstSeenAt
         jumpTarget = session.jumpTarget
         piMetadata = session.piMetadata
+        lifecycleClock = SessionLifecycleClock(session: session)
     }
 
     public var session: AgentSession {
-        AgentSession(
+        var session = AgentSession(
             id: sessionID,
             title: title,
             tool: tool,
@@ -41,6 +43,8 @@ public struct PiTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: jumpTarget,
             piMetadata: piMetadata
         )
+        lifecycleClock?.restore(into: &session)
+        return session
     }
 
     public func restorableSession(at restoredAt: Date) -> AgentSession {

@@ -1,0 +1,150 @@
+import Darwin
+import Foundation
+import Testing
+@testable import OpenIslandCore
+
+/// Exercises live request resolution without registration catch-up. These
+/// contracts must hold before the separate bridge transport fix is installed.
+struct SessionInteractionIntegrationTests {
+    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"], [false, true])
+    func liveResolutionRetainsRequestIdentityAfterSnapshotLoss(kind: String, disconnected: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connect(to: url)
+        defer { close(observer) }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        _ = try readUntil(from: observer) { if case .response = $0 { return true }; return false }
+
+        let id = "live-resolution"
+        let isQuestion = kind.hasSuffix("question")
+        let hook: BridgeCommand
+        if kind == "codex-permission" {
+            hook = .processCodexHook(CodexHookPayload(
+                cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+                permissionMode: .default, sessionID: id, transcriptPath: nil
+            ))
+        } else if kind.hasPrefix("opencode") {
+            hook = .processOpenCodeHook(OpenCodeHookPayload(
+                hookEventName: isQuestion ? .questionAsked : .permissionRequest,
+                sessionID: id, cwd: "/tmp", toolName: "Bash", questionText: "Choose"
+            ))
+        } else {
+            hook = .processClaudeHook(ClaudeHookPayload(
+                cwd: "/tmp", hookEventName: .permissionRequest, sessionID: id,
+                toolName: isQuestion ? "AskUserQuestion" : "Bash",
+                toolInput: isQuestion ? .object(["questions": .array([.object([
+                    "question": .string("Choose"), "header": .string("Env"),
+                    "options": .array([.object(["label": .string("Staging")])]),
+                ])])]) : .object(["command": .string("pwd")])
+            ))
+        }
+        let helper = try connect(to: url)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(hook)), to: helper)
+        let initialEvents = try readUntil(from: observer) {
+            if case .event(.permissionRequested) = $0 { return true }
+            if case .event(.questionAsked) = $0 { return true }
+            return false
+        }
+        var receiver = SessionState()
+        for envelope in initialEvents {
+            if case let .event(event) = envelope { receiver.apply(event) }
+        }
+        let pending = try #require(receiver.session(id: id))
+        let requestID = try #require(pending.actionableRequestID)
+        #expect(pending.phase == (isQuestion ? .waitingForAnswer : .waitingForApproval))
+        // The app's next snapshot can lack the request even though the helper
+        // is still waiting. The server's pending record owns its identity.
+        server.updateStateSnapshot(SessionState())
+        if disconnected {
+            try #require(shutdown(helper, SHUT_RDWR) == 0)
+        } else {
+            let command: BridgeCommand = isQuestion
+                ? .answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Staging"))
+                : .resolvePermission(sessionID: id, resolution: .allowOnce())
+            #expect(try BridgeCommandClient(socketURL: url).send(command, timeout: 5) == .acknowledged)
+            let replies = try readUntil(from: helper) { if case .response = $0 { return true }; return false }
+            #expect(replies.contains { if case .response = $0 { return true }; return false })
+        }
+        let events = try readUntil(from: observer) {
+            guard case let .event(event) = $0 else { return false }
+            switch event.originalEvent {
+            case .actionableStateResolved: return true
+            case let .activityUpdated(payload): return payload.resolvedRequestID != nil
+            default: return false
+            }
+        }.compactMap { envelope -> AgentEvent? in
+            if case let .event(event) = envelope { return event }
+            return nil
+        }
+        let resolution = try #require(events.last)
+        let resolvedID: UUID?
+        let issuedAt: Date?
+        switch resolution.originalEvent {
+        case let .actionableStateResolved(payload):
+            resolvedID = payload.resolvedRequestID
+            issuedAt = payload.resolvedRequestIssuedAt
+        case let .activityUpdated(payload):
+            resolvedID = payload.resolvedRequestID
+            issuedAt = payload.resolvedRequestIssuedAt
+        default:
+            Issue.record("Expected a correlated live resolution")
+            return
+        }
+        #expect(!resolution.isReplay)
+        #expect(resolvedID == requestID)
+        #expect(issuedAt == pending.actionableRequestAt)
+        for event in events { receiver.apply(event) }
+        #expect(receiver.session(id: id)?.actionableRequestID == nil)
+        #expect(receiver.session(id: id)?.phase == .running)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.actionableRequestID == nil)
+        #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
+
+        var newer = pending
+        if isQuestion { newer.questionPrompt?.id = UUID() }
+        else { newer.permissionRequest?.id = UUID() }
+        newer.actionableRequestAt = pending.updatedAt.addingTimeInterval(60)
+        newer.lastActivityAt = newer.actionableRequestAt
+        var newerReceiver = SessionState(sessions: [newer])
+        newerReceiver.apply(resolution)
+        #expect(newerReceiver.session(id: id) == newer)
+    }
+}
+
+private func connect(to url: URL) throws -> Int32 {
+    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard descriptor != -1 else { throw BridgeTransportError.systemCallFailed("socket", errno) }
+    do {
+        try disableSocketSigPipe(descriptor)
+        try withUnixSocketAddress(path: url.path) { address, length in
+            guard Darwin.connect(descriptor, address, length) != -1 else {
+                throw BridgeTransportError.systemCallFailed("connect", errno)
+            }
+        }
+        return descriptor
+    } catch {
+        close(descriptor)
+        throw error
+    }
+}
+
+private func readUntil(from descriptor: Int32, matches: (BridgeEnvelope) -> Bool) throws -> [BridgeEnvelope] {
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    guard setsockopt(descriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) != -1 else {
+        throw BridgeTransportError.systemCallFailed("setsockopt", errno)
+    }
+    var buffer = Data()
+    var cursor = 0
+    var envelopes: [BridgeEnvelope] = []
+    var bytes = [UInt8](repeating: 0, count: 8_192)
+    while true {
+        let count = read(descriptor, &bytes, bytes.count)
+        guard count > 0 else { throw BridgeTransportError.systemCallFailed("read", errno) }
+        buffer.append(bytes, count: count)
+        let messages = try BridgeCodec.decodeLines(from: &buffer, scanCursor: &cursor)
+        envelopes += messages
+        if messages.contains(where: matches) { return envelopes }
+    }
+}

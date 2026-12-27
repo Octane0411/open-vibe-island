@@ -8,6 +8,7 @@ public struct CursorTrackedSessionRecord: Equatable, Codable, Sendable {
     public var summary: String
     public var phase: SessionPhase
     public var updatedAt: Date
+    public var lifecycleClock: SessionLifecycleClock? = nil
     public var jumpTarget: JumpTarget?
     public var cursorMetadata: CursorSessionMetadata?
 
@@ -45,10 +46,11 @@ public struct CursorTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: session.jumpTarget,
             cursorMetadata: session.cursorMetadata
         )
+        lifecycleClock = SessionLifecycleClock(session: session)
     }
 
     public var session: AgentSession {
-        AgentSession(
+        var session = AgentSession(
             id: sessionID,
             title: title,
             tool: .cursor,
@@ -60,6 +62,8 @@ public struct CursorTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: jumpTarget,
             cursorMetadata: cursorMetadata
         )
+        lifecycleClock?.restore(into: &session)
+        return session
     }
 
     public var restorableSession: AgentSession {

@@ -50,6 +50,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
     public var summary: String
     public var phase: SessionPhase
     public var updatedAt: Date
+    public var lifecycleClock: SessionLifecycleClock? = nil
     public var jumpTarget: JumpTarget?
     public var codexMetadata: CodexSessionMetadata?
 
@@ -87,6 +88,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
             jumpTarget: session.jumpTarget,
             codexMetadata: session.codexMetadata
         )
+        lifecycleClock = SessionLifecycleClock(session: session)
     }
 
     public var session: AgentSession {
@@ -106,6 +108,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         // restarted sessions continue to use app-level liveness rather than
         // falling back to CLI subprocess matching (which would kill them).
         session.isCodexAppSession = jumpTarget?.terminalApp == "Codex.app"
+        lifecycleClock?.restore(into: &session)
         return session
     }
 
@@ -117,6 +120,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         case summary
         case phase
         case updatedAt
+        case lifecycleClock
         case jumpTarget
         case codexMetadata
     }
@@ -130,6 +134,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         summary = try container.decode(String.self, forKey: .summary)
         phase = try container.decode(SessionPhase.self, forKey: .phase)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
+        lifecycleClock = try container.decodeIfPresent(SessionLifecycleClock.self, forKey: .lifecycleClock)
         jumpTarget = try container.decodeIfPresent(JumpTarget.self, forKey: .jumpTarget)
         codexMetadata = try container.decodeIfPresent(CodexSessionMetadata.self, forKey: .codexMetadata)
     }
@@ -143,6 +148,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         try container.encode(summary, forKey: .summary)
         try container.encode(phase, forKey: .phase)
         try container.encode(updatedAt, forKey: .updatedAt)
+        try container.encodeIfPresent(lifecycleClock, forKey: .lifecycleClock)
         try container.encodeIfPresent(jumpTarget, forKey: .jumpTarget)
         try container.encodeIfPresent(codexMetadata, forKey: .codexMetadata)
     }
@@ -834,7 +840,8 @@ public enum CodexRolloutReducer {
                     SessionMetadataUpdated(
                         sessionID: sessionID,
                         codexMetadata: newMetadata,
-                        timestamp: timestamp
+                        timestamp: timestamp,
+                        source: .rollout
                     )
                 )
             )

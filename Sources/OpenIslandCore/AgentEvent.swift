@@ -1,5 +1,54 @@
 import Foundation
 
+/// Supplies missing observer context without announcing a new session.
+/// AgentSession's persistence codec omits runtime flags, so carry those flags
+/// explicitly for transport without changing persisted-session semantics.
+public struct SessionContextRestored: Equatable, Codable, Sendable {
+    public var session: AgentSession
+
+    public init(session: AgentSession) {
+        self.session = session
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case session
+        case isRemote
+        case isHookManaged
+        case isCodexAppSession
+        case isSessionEnded
+        case isProcessAlive
+        case processNotSeenCount
+        case lastHeartbeatAt
+        case heartbeatReconnectStartedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        session = try values.decode(AgentSession.self, forKey: .session)
+        session.isRemote = try values.decode(Bool.self, forKey: .isRemote)
+        session.isHookManaged = try values.decode(Bool.self, forKey: .isHookManaged)
+        session.isCodexAppSession = try values.decode(Bool.self, forKey: .isCodexAppSession)
+        session.isSessionEnded = try values.decode(Bool.self, forKey: .isSessionEnded)
+        session.isProcessAlive = try values.decode(Bool.self, forKey: .isProcessAlive)
+        session.processNotSeenCount = try values.decode(Int.self, forKey: .processNotSeenCount)
+        session.lastHeartbeatAt = try values.decodeIfPresent(Date.self, forKey: .lastHeartbeatAt)
+        session.heartbeatReconnectStartedAt = try values.decodeIfPresent(Date.self, forKey: .heartbeatReconnectStartedAt)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(session, forKey: .session)
+        try values.encode(session.isRemote, forKey: .isRemote)
+        try values.encode(session.isHookManaged, forKey: .isHookManaged)
+        try values.encode(session.isCodexAppSession, forKey: .isCodexAppSession)
+        try values.encode(session.isSessionEnded, forKey: .isSessionEnded)
+        try values.encode(session.isProcessAlive, forKey: .isProcessAlive)
+        try values.encode(session.processNotSeenCount, forKey: .processNotSeenCount)
+        try values.encodeIfPresent(session.lastHeartbeatAt, forKey: .lastHeartbeatAt)
+        try values.encodeIfPresent(session.heartbeatReconnectStartedAt, forKey: .heartbeatReconnectStartedAt)
+    }
+}
+
 public struct SessionStarted: Equatable, Codable, Sendable {
     public var sessionID: String
     public var title: String
@@ -64,19 +113,26 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
     public var phase: SessionPhase
     public var timestamp: Date
     public var antigravityMetadata: AntigravitySessionMetadata?
+    /// Set only when this event finishes a specific permission or question.
+    public var resolvedRequestID: UUID?
+    public var resolvedRequestIssuedAt: Date?
 
     public init(
         sessionID: String,
         summary: String,
         phase: SessionPhase,
         timestamp: Date,
-        antigravityMetadata: AntigravitySessionMetadata? = nil
+        antigravityMetadata: AntigravitySessionMetadata? = nil,
+        resolvedRequestID: UUID? = nil,
+        resolvedRequestIssuedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
         self.phase = phase
         self.timestamp = timestamp
         self.antigravityMetadata = antigravityMetadata
+        self.resolvedRequestID = resolvedRequestID
+        self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
     }
 }
 
@@ -123,6 +179,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
     /// running and waiting for the next user prompt.
     public var isSessionEnd: Bool?
     public var antigravityMetadata: AntigravitySessionMetadata?
+    public var resolvedRequestID: UUID?
+    public var resolvedRequestIssuedAt: Date?
 
     public init(
         sessionID: String,
@@ -130,7 +188,9 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         timestamp: Date,
         isInterrupt: Bool? = nil,
         isSessionEnd: Bool? = nil,
-        antigravityMetadata: AntigravitySessionMetadata? = nil
+        antigravityMetadata: AntigravitySessionMetadata? = nil,
+        resolvedRequestID: UUID? = nil,
+        resolvedRequestIssuedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -138,6 +198,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         self.isInterrupt = isInterrupt
         self.isSessionEnd = isSessionEnd
         self.antigravityMetadata = antigravityMetadata
+        self.resolvedRequestID = resolvedRequestID
+        self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
     }
 }
 
@@ -157,19 +219,26 @@ public struct JumpTargetUpdated: Equatable, Codable, Sendable {
     }
 }
 
+public enum CodexMetadataSource: String, Codable, Sendable {
+    case rollout
+}
+
 public struct SessionMetadataUpdated: Equatable, Codable, Sendable {
     public var sessionID: String
     public var codexMetadata: CodexSessionMetadata
     public var timestamp: Date
+    public var source: CodexMetadataSource?
 
     public init(
         sessionID: String,
         codexMetadata: CodexSessionMetadata,
-        timestamp: Date
+        timestamp: Date,
+        source: CodexMetadataSource? = nil
     ) {
         self.sessionID = sessionID
         self.codexMetadata = codexMetadata
         self.timestamp = timestamp
+        self.source = source
     }
 }
 
@@ -292,19 +361,28 @@ public struct ActionableStateResolved: Equatable, Codable, Sendable {
     public var sessionID: String
     public var summary: String
     public var timestamp: Date
+    public var resolvedRequestID: UUID?
+    public var resolvedRequestIssuedAt: Date?
 
     public init(
         sessionID: String,
         summary: String,
-        timestamp: Date
+        timestamp: Date,
+        resolvedRequestID: UUID? = nil,
+        resolvedRequestIssuedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
         self.timestamp = timestamp
+        self.resolvedRequestID = resolvedRequestID
+        self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
     }
 }
 
 public enum AgentEvent: Equatable, Codable, Sendable {
+    /// Historical catch-up. Current pending requests are delivered unwrapped.
+    indirect case replayed(AgentEvent)
+    case sessionContextRestored(SessionContextRestored)
     case sessionStarted(SessionStarted)
     case activityUpdated(SessionActivityUpdated)
     case permissionRequested(PermissionRequested)
@@ -321,8 +399,20 @@ public enum AgentEvent: Equatable, Codable, Sendable {
     case sessionHeartbeat(SessionHeartbeat)
     case actionableStateResolved(ActionableStateResolved)
 
+    public var originalEvent: AgentEvent {
+        if case let .replayed(event) = self { return event.originalEvent }
+        return self
+    }
+
+    public var isReplay: Bool {
+        if case .replayed = self { return true }
+        return false
+    }
+
     private enum CodingKeys: String, CodingKey {
+        case replayed
         case type
+        case sessionContextRestored
         case sessionStarted
         case activityUpdated
         case permissionRequested
@@ -341,6 +431,8 @@ public enum AgentEvent: Equatable, Codable, Sendable {
     }
 
     private enum EventType: String, Codable {
+        case replayed
+        case sessionContextRestored
         case sessionStarted
         case activityUpdated
         case permissionRequested
@@ -363,6 +455,10 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         let type = try container.decode(EventType.self, forKey: .type)
 
         switch type {
+        case .replayed:
+            self = .replayed(try container.decode(AgentEvent.self, forKey: .replayed))
+        case .sessionContextRestored:
+            self = .sessionContextRestored(try container.decode(SessionContextRestored.self, forKey: .sessionContextRestored))
         case .sessionStarted:
             self = .sessionStarted(try container.decode(SessionStarted.self, forKey: .sessionStarted))
         case .activityUpdated:
@@ -416,6 +512,12 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
 
         switch self {
+        case let .replayed(event):
+            try container.encode(EventType.replayed, forKey: .type)
+            try container.encode(event, forKey: .replayed)
+        case let .sessionContextRestored(payload):
+            try container.encode(EventType.sessionContextRestored, forKey: .type)
+            try container.encode(payload, forKey: .sessionContextRestored)
         case let .sessionStarted(payload):
             try container.encode(EventType.sessionStarted, forKey: .type)
             try container.encode(payload, forKey: .sessionStarted)
