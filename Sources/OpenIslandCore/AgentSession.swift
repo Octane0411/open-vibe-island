@@ -401,10 +401,14 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
     /// Epoch seconds preserve precision in registries using ISO display dates.
     public var activity: TimeInterval?
     public var codexTurnID: String?
+    /// A completion may identify a turn without proving that a new turn began.
+    /// Keep that distinction when the previous Watch delivery had no turn ID.
+    public var codexTurnStartedAt: TimeInterval?
 
-    public init(activity: Date?, codexTurnID: String? = nil) {
+    public init(activity: Date?, codexTurnID: String? = nil, codexTurnStartedAt: Date? = nil) {
         self.activity = activity?.timeIntervalSince1970
         self.codexTurnID = codexTurnID
+        self.codexTurnStartedAt = codexTurnStartedAt?.timeIntervalSince1970
     }
 }
 

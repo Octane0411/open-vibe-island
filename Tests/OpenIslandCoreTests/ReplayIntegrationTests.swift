@@ -395,7 +395,7 @@ struct ReplayIntegrationTests {
         )
         session.lastActivityAt = Date(timeIntervalSince1970: 10_000.625)
         session.lastCompletionAt = Date(timeIntervalSince1970: 10_000.125)
-        session.completionEvidence = SessionCompletionEvidence(activity: Date(timeIntervalSince1970: 10_000.375), codexTurnID: "persisted-turn")
+        session.completionEvidence = SessionCompletionEvidence(activity: Date(timeIntervalSince1970: 10_000.375), codexTurnID: "persisted-turn", codexTurnStartedAt: Date(timeIntervalSince1970: 10_000.25))
         let restored: AgentSession
         switch tool {
         case .codex:

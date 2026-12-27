@@ -7,6 +7,55 @@ import OpenIslandCore
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
+    func rolloutNewTurnReopensCompletedSessionAndDeliversCompletion(splitPoll: Bool) throws {
+        let recorder = AppWatchEventRecorder()
+        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
+        let start = Date.now.addingTimeInterval(-20)
+        model.state = SessionState(sessions: [AgentSession(id: "rollout-turns", title: "Codex", tool: .codex,
+                                                         phase: .running, summary: "Working", updatedAt: start)])
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: "rollout-turns", summary: "Done",
+                                                                   timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        #expect(recorder.completionCount == 1)
+        var previous = CodexRolloutSnapshot(summary: "Done", phase: .completed, updatedAt: start.addingTimeInterval(1),
+                                           isCompleted: true, turnID: "A")
+        // A delayed running snapshot for the completed turn must stay dropped.
+        let staleRunning = CodexRolloutSnapshot(summary: "Old tool", phase: .running, updatedAt: start.addingTimeInterval(2), turnID: "A")
+        for event in CodexRolloutReducer.events(from: previous, to: staleRunning, sessionID: "rollout-turns", transcriptPath: "/tmp/rollout-turns") {
+            model.applyTrackedEvent(event, ingress: .rollout)
+        }
+        #expect(model.state.session(id: "rollout-turns")?.phase == .completed)
+        #expect(model.state.session(id: "rollout-turns")?.lastCompletionAt == start.addingTimeInterval(1))
+
+        if splitPoll {
+            let running = CodexRolloutSnapshot(summary: "Working", phase: .running, updatedAt: start.addingTimeInterval(3), turnID: "B", turnStartedAt: start.addingTimeInterval(3))
+            for event in CodexRolloutReducer.events(from: previous, to: running, sessionID: "rollout-turns", transcriptPath: "/tmp/rollout-turns") {
+                model.applyTrackedEvent(event, ingress: .rollout)
+            }
+            #expect(model.state.session(id: "rollout-turns")?.phase == .running)
+            previous = running
+        }
+        let completed = CodexRolloutSnapshot(summary: "Done", phase: .completed, updatedAt: start.addingTimeInterval(4),
+                                            isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(3))
+        for event in CodexRolloutReducer.events(from: previous, to: completed, sessionID: "rollout-turns", transcriptPath: "/tmp/rollout-turns") {
+            model.applyTrackedEvent(event, ingress: .rollout)
+        }
+        let result = try #require(model.state.session(id: "rollout-turns"))
+        #expect(result.phase == .completed)
+        #expect(result.completionEvidence?.codexTurnID == "B")
+        #expect(result.lastCompletionAt == start.addingTimeInterval(4))
+        #expect(recorder.completionCount == 2)
+        let duplicate = AgentEvent.sessionCompleted(SessionCompleted(sessionID: result.id, summary: "Done",
+                                                                     timestamp: start.addingTimeInterval(4), codexTurnID: "B"))
+        model.applyTrackedEvent(duplicate, ingress: .rollout)
+        model.applyTrackedEvent(.replayed(duplicate))
+        model.applyTrackedEvent(.activityUpdated(SessionActivityUpdated(sessionID: result.id, summary: "Delayed B running", phase: .running,
+                                                                         timestamp: start.addingTimeInterval(5), codexTurnID: "B")), ingress: .rollout)
+        #expect(model.state.session(id: result.id)?.phase == .completed)
+        #expect(model.state.session(id: result.id)?.lastCompletionAt == result.lastCompletionAt)
+        #expect(recorder.completionCount == 2)
+    }
+
+    @Test(arguments: [false, true])
     func staleMatchingCleanupRetiresIslandControls(isQuestion: Bool) throws {
         let events = AppWatchEventRecorder()
         let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
@@ -212,7 +261,7 @@ struct BridgeEventIntegrationTests {
 
     @Test
     func answeringKeepsQuestionContextUntilBridgeResolution() async throws {
-        let model = AppModel(bridgeCommandSender: { _ in throw BridgeTransportError.requestTimedOut })
+        let model = AppModel(bridgeCommandSender: { _ in throw BridgeTransportError.responseTimedOut })
         let timestamp = Date.now
         let prompt = QuestionPrompt(title: "Choose", options: ["Yes"])
         let pending = AgentSession(
@@ -225,7 +274,7 @@ struct BridgeEventIntegrationTests {
         #expect(model.state.session(id: pending.id)?.questionPrompt == prompt)
         #expect(model.state.session(id: pending.id)?.actionableRequestAt == timestamp)
         #expect(model.actionSendError(for: pending.id) == model.lang.t("action.sendFailed"))
-        #expect(model.lastActionMessage == "Failed to send bridge command: \(BridgeTransportError.requestTimedOut.localizedDescription)")
+        #expect(model.lastActionMessage == "Failed to send bridge command: \(BridgeTransportError.responseTimedOut.localizedDescription)")
         model.applyTrackedEvent(.activityUpdated(SessionActivityUpdated(
             sessionID: pending.id, summary: "Answered: Yes", phase: .running,
             timestamp: timestamp.addingTimeInterval(1), resolvedRequestID: prompt.id,
@@ -292,7 +341,7 @@ struct BridgeEventIntegrationTests {
         case "retry":
             let retry = try #require(Self.sendAction(model, session: pending, isQuestion: isQuestion))
             await sender.waitForSend(1)
-            try sender.finish(1, error: .requestTimedOut)
+            try sender.finish(1, error: .responseTimedOut)
             await retry.value
             #expect(model.actionSendError(for: pending.id) != nil)
         case "replacement":

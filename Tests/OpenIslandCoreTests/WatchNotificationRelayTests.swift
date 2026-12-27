@@ -8,6 +8,100 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [false, true])
+    func firstRolloutPollDistinguishesOldAndNewTurnStarts(isNewTurn: Bool) {
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        var state = SessionState(sessions: [AgentSession(id: "first-poll", title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "Working", updatedAt: start)])
+        let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "first-poll", summary: "Done", timestamp: start.addingTimeInterval(2)))
+        state.apply(first)
+        relay.notifyEvent(first, session: state.session(id: "first-poll"))
+        let startedSecond = isNewTurn ? "03" : "01"
+        let snapshot = CodexRolloutReducer.snapshot(for: [
+            "{\"timestamp\":\"2026-11-02T01:00:\(startedSecond)Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"identified\"}}",
+            #"{"timestamp":"2026-11-02T01:00:04Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"identified","last_agent_message":"Done"}}"#
+        ])
+        for event in CodexRolloutReducer.events(from: nil, to: snapshot, sessionID: "first-poll", transcriptPath: "/tmp/first-poll") {
+            state.apply(event)
+            relay.notifyEvent(event, session: state.session(id: "first-poll"))
+        }
+        #expect(recorder.completionCount == (isNewTurn ? 2 : 1))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func identifiedTurnAfterUnidentifiedCompletionDeliversOnce(restore: Bool, late: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        var state = SessionState(sessions: [AgentSession(id: "unknown-then-B", title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "Working", updatedAt: start)])
+        let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "unknown-then-B", summary: "Unknown done", timestamp: start.addingTimeInterval(2)))
+        state.apply(first)
+        relay.notifyEvent(first, session: state.session(id: "unknown-then-B"))
+        for event in CodexAppServerStatusReducer.resumedEvents(threadID: "unknown-then-B", session: state.session(id: "unknown-then-B"),
+                                                             at: start.addingTimeInterval(3), turnID: "B") { state.apply(event) }
+        for event in CodexAppServerStatusReducer.events(threadID: "unknown-then-B", status: CodexThreadStatus(type: .idle, activeFlags: []),
+                                                       session: state.session(id: "unknown-then-B"), at: start.addingTimeInterval(5)) { state.apply(event) }
+        if restore {
+            let context = AgentEvent.sessionContextRestored(SessionContextRestored(session: try #require(state.session(id: "unknown-then-B"))))
+            state = SessionState()
+            state.apply(try JSONDecoder().decode(AgentEvent.self, from: JSONEncoder().encode(context)))
+        }
+        #expect(state.session(id: "unknown-then-B")?.completionEvidence?.activity == nil)
+        #expect(state.session(id: "unknown-then-B")?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(3).timeIntervalSince1970)
+        let completion = SessionCompleted(sessionID: "unknown-then-B", summary: "B done", timestamp: start.addingTimeInterval(late ? 4 : 6), codexTurnID: "B")
+        if late {
+            #expect(!state.accepts(.sessionCompleted(completion)))
+            relay.notifyLateCompletion(completion, session: state.session(id: "unknown-then-B"))
+        } else {
+            state.apply(.sessionCompleted(completion))
+            relay.notifyEvent(.sessionCompleted(completion), session: state.session(id: "unknown-then-B"))
+        }
+        #expect(recorder.completionCount == 2)
+        var duplicate = completion
+        duplicate.timestamp = start.addingTimeInterval(7)
+        state.apply(.sessionCompleted(duplicate))
+        relay.notifyEvent(.sessionCompleted(duplicate), session: state.session(id: "unknown-then-B"))
+        relay.notifyLateCompletion(completion, session: state.session(id: "unknown-then-B"))
+        #expect(recorder.completionCount == 2)
+    }
+
+    @Test(arguments: [false, true])
+    func identifyingACompletionWithoutANewBoundaryDoesNotDeliverAgain(viaRollout: Bool) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        var state = SessionState(sessions: [AgentSession(id: "enriched", title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "Working", updatedAt: start)])
+        for (offset, turnID) in [(2.0, Optional<String>.none), (3.0, "A")] {
+            if viaRollout, let turnID {
+                let snapshot = CodexRolloutSnapshot(summary: "Done", phase: .completed, updatedAt: start.addingTimeInterval(offset),
+                                                    isCompleted: true, turnID: turnID)
+                for event in CodexRolloutReducer.events(from: nil, to: snapshot, sessionID: "enriched", transcriptPath: "/tmp/enriched") {
+                    state.apply(event)
+                    relay.notifyEvent(event, session: state.session(id: "enriched"))
+                }
+                continue
+            }
+            let event = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "enriched", summary: "Done",
+                                                                     timestamp: start.addingTimeInterval(offset), codexTurnID: turnID))
+            state.apply(event)
+            relay.notifyEvent(event, session: state.session(id: "enriched"))
+        }
+        #expect(recorder.completionCount == 1)
+    }
+
+    @Test
+    func completionEvidenceWithoutStartStillDecodes() throws {
+        let data = Data(#"{"activity":10000.5,"codexTurnID":"legacy"}"#.utf8)
+        let evidence = try JSONDecoder().decode(SessionCompletionEvidence.self, from: data)
+        #expect(evidence.codexTurnID == "legacy")
+        #expect(evidence.activity == 10_000.5)
+        #expect(evidence.codexTurnStartedAt == nil)
+    }
+
     @Test
     func delayedStatusDoesNotHideProducedCompletionOrRepeatIt() throws {
         let events = WatchEventRecorder()
@@ -139,11 +233,12 @@ struct WatchNotificationRelayTests {
         let start = Date(timeIntervalSince1970: 10_000)
         var session = AgentSession(id: "mixed-ids", title: "Codex", tool: .codex, phase: .completed,
                                    summary: "Old", updatedAt: start)
-        session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: "old")
+        session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: "old", codexTurnStartedAt: start.addingTimeInterval(-1))
         var state = SessionState(sessions: [session])
         state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "New prompt", phase: .running,
                                                            timestamp: start.addingTimeInterval(1), startsNewTurn: true)))
         #expect(state.session(id: session.id)?.completionEvidence?.codexTurnID == nil)
+        #expect(state.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == nil)
         let completion = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "New done",
                                                                        timestamp: start.addingTimeInterval(2), codexTurnID: "new"))
         #expect(state.accepts(completion))

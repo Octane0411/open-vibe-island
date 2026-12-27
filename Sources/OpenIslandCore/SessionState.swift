@@ -515,8 +515,12 @@ public struct SessionState: Equatable, Sendable {
         switch event.originalEvent {
         case let .activityUpdated(p) where p.phase != .completed || p.isStatusObservation == true:
             guard p.resolvedRequestID == nil else { return false }
-            (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, p.codexTurnID, p.isStatusObservation == true)
             startsNewTurn = p.startsNewTurn == true
+                || (p.isStatusObservation == true && p.phase == .running && p.codexTurnID != nil)
+            // A folded boundary orders presentation at the snapshot time, but
+            // must not pretend that the turn began at its completion time.
+            let evidenceTime = startsNewTurn ? (p.codexTurnStartedAt ?? p.timestamp) : p.timestamp
+            (id, timestamp, turnID, isStatus) = (p.sessionID, evidenceTime, p.codexTurnID, p.isStatusObservation == true)
         case let .permissionRequested(p) where p.request.isStatusPlaceholder != true:
             (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, nil, false)
         case let .questionAsked(p) where p.prompt.isStatusPlaceholder != true:
@@ -530,13 +534,14 @@ public struct SessionState: Equatable, Sendable {
               isStatus || turnID != nil || session.completionEvidence != nil else { return false }
         var evidence = session.completionEvidence ?? SessionCompletionEvidence(activity: session.lastActivityAt)
         if isCompletion {
+            if evidence.codexTurnID != turnID { evidence.codexTurnStartedAt = nil }
             evidence.codexTurnID = turnID
         } else if isStatus {
             guard accepted else { return false }
             if let turnID, turnID != evidence.codexTurnID {
                 // A real turn-start identifies a new turn, but its receipt time
                 // cannot supply that turn's production-time activity anchor.
-                evidence = SessionCompletionEvidence(activity: nil, codexTurnID: turnID)
+                evidence = SessionCompletionEvidence(activity: nil, codexTurnID: turnID, codexTurnStartedAt: startsNewTurn ? timestamp : nil)
             }
         } else {
             let matchesTurn = turnID != nil && turnID == evidence.codexTurnID
@@ -545,7 +550,14 @@ public struct SessionState: Equatable, Sendable {
                timestamp < (session.lastActivityAt ?? .distantPast) { return false }
             guard timestamp.timeIntervalSince1970 >= (evidence.activity ?? -.infinity) else { return false }
             evidence.activity = timestamp.timeIntervalSince1970
-            if startsNewTurn || turnID != nil { evidence.codexTurnID = turnID }
+            if startsNewTurn || turnID != nil {
+                if evidence.codexTurnID != turnID { evidence.codexTurnStartedAt = nil }
+                evidence.codexTurnID = turnID
+                if startsNewTurn {
+                    evidence.codexTurnStartedAt = turnID == nil ? nil
+                        : min(evidence.codexTurnStartedAt ?? .infinity, timestamp.timeIntervalSince1970)
+                }
+            }
         }
         guard evidence != session.completionEvidence else { return false }
         session.completionEvidence = evidence

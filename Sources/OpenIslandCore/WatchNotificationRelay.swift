@@ -120,8 +120,13 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 let turnID = payload.codexTurnID ?? session.completionEvidence?.codexTurnID
                 if let previous = completionDeliveries[payload.sessionID] {
                     if let turnID, turnID == previous.codexTurnID { return false }
-                    let hasNewTurn = turnID != nil && previous.codexTurnID != nil
+                    // A separately observed start also proves a new turn after
+                    // a legacy completion without an ID. Identity learned only
+                    // from another completion cannot establish that boundary.
+                    let hasNewTurn = turnID != nil
                         && turnID != previous.codexTurnID && turnID == session.completionEvidence?.codexTurnID
+                        && (previous.codexTurnID != nil
+                            || (session.completionEvidence?.codexTurnStartedAt ?? -.infinity) > previous.timestamp.timeIntervalSince1970)
                     guard hasNewTurn || payload.timestamp > previous.timestamp else { return false }
                     let hasNewActivity = (productionActivity(in: session) ?? .distantPast) > previous.timestamp
                     let hasNewAntigravityTurn = session.tool == .antigravity
