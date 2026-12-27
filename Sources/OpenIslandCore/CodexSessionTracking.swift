@@ -868,11 +868,11 @@ public enum CodexRolloutReducer {
         let oldCompleted = oldSnapshot?.isCompleted ?? false
         let oldInterrupted = oldSnapshot?.isInterrupted ?? false
         let newSummary = newSnapshot.summary ?? oldSummary ?? "Codex updated the current turn."
-        let identifiedNewTurn = newSnapshot.turnID != nil && oldSnapshot?.turnID != newSnapshot.turnID
-            && newSnapshot.turnStartedAt != nil
+        let identifiedNewTurn = newSnapshot.turnID != nil && newSnapshot.turnStartedAt != nil
+            && (oldSnapshot?.turnID != newSnapshot.turnID || oldSnapshot?.turnStartedAt == nil)
 
         if newSnapshot.isCompleted {
-            if !oldCompleted || oldSummary != newSummary || oldInterrupted != newSnapshot.isInterrupted || oldSnapshot?.turnID != newSnapshot.turnID {
+            if !oldCompleted || oldSummary != newSummary || oldInterrupted != newSnapshot.isInterrupted || oldSnapshot?.turnID != newSnapshot.turnID || identifiedNewTurn {
                 // A poll can fold the entire next turn into its final snapshot.
                 // Establish its identity before the completion reaches consumers.
                 if identifiedNewTurn {
@@ -894,7 +894,7 @@ public enum CodexRolloutReducer {
                     )
                 )
             }
-        } else if oldSummary != newSummary || oldPhase != newSnapshot.phase || oldSnapshot?.turnID != newSnapshot.turnID {
+        } else if oldSummary != newSummary || oldPhase != newSnapshot.phase || oldSnapshot?.turnID != newSnapshot.turnID || identifiedNewTurn {
             events.append(
                 .activityUpdated(
                     SessionActivityUpdated(
@@ -1664,12 +1664,75 @@ public enum CodexRolloutReducer {
 }
 
 public final class CodexRolloutWatcher: @unchecked Sendable {
+    /// Searches backwards without replaying old content or retaining large tool
+    /// output. Each poll has a byte budget; unfinished searches resume next poll.
+    private struct TurnBoundarySearch {
+        let turnID: String
+        var offset: UInt64
+        var suffix = Data()
+        var oversized = false
+        var skipsTrailingPartialLine = true
+        var finished = false
+
+        mutating func read(from handle: FileHandle, budget: UInt64) throws -> Date? {
+            var remaining = budget
+            while offset > 0, remaining > 0, !finished {
+                let count = min(offset, remaining, 64 * 1_024)
+                offset -= count
+                remaining -= count
+                try handle.seek(toOffset: offset)
+                let data = try handle.read(upToCount: Int(count)) ?? Data()
+                guard data.count == Int(count) else { finished = true; return nil }
+                let parts = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+                for index in parts.indices.reversed() {
+                    let part = parts[index]
+                    if !oversized, part.count + suffix.count <= 1_024 * 1_024 {
+                        suffix = Data(part) + suffix
+                    } else {
+                        suffix.removeAll(keepingCapacity: false)
+                        oversized = true
+                    }
+                    if index > 0 {
+                        let timestamp = finishLine()
+                        if finished { return timestamp }
+                    }
+                }
+            }
+            if offset == 0 {
+                let timestamp = finishLine()
+                finished = true
+                return timestamp
+            }
+            return nil
+        }
+
+        private mutating func finishLine() -> Date? {
+            defer {
+                suffix.removeAll(keepingCapacity: false)
+                oversized = false
+                skipsTrailingPartialLine = false
+            }
+            guard !skipsTrailingPartialLine, !oversized else { return nil }
+            let line = String(decoding: suffix, as: UTF8.self)
+            guard line.contains("task_started") || line.contains("turn_started"),
+                  let record = codexRolloutJSONObject(for: line), record["type"] as? String == "event_msg",
+                  let payload = record["payload"] as? [String: Any],
+                  let type = payload["type"] as? String, type == "task_started" || type == "turn_started" else { return nil }
+            // Never borrow an older turn's start, including across an unlabelled start.
+            finished = true
+            guard payload["turn_id"] as? String == turnID else { return nil }
+            return codexRolloutParseTimestamp(record["timestamp"] as? String)
+        }
+    }
+
     private struct Observation {
         var target: CodexRolloutWatchTarget
         var offset: UInt64 = 0
         var pendingBuffer = Data()
         var snapshot = CodexRolloutSnapshot()
         var shouldTrimLeadingPartialLine = false
+        var searchedTurnID: String?
+        var boundarySearch: TurnBoundarySearch?
     }
 
     public var eventHandler: (@Sendable (AgentEvent) -> Void)?
@@ -1677,6 +1740,7 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
     private let pollInterval: TimeInterval
     private let initialReadLimit: UInt64
     private let initialPromptBootstrapLimit: UInt64
+    private let boundaryReadLimit: UInt64
     private let queue = DispatchQueue(label: "app.openisland.codex.rollout-watcher")
     private var timer: DispatchSourceTimer?
     private var observations: [String: Observation] = [:]
@@ -1684,11 +1748,13 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
     public init(
         pollInterval: TimeInterval = 3.0,
         initialReadLimit: UInt64 = 128 * 1_024,
-        initialPromptBootstrapLimit: UInt64 = 4 * 1_024 * 1_024
+        initialPromptBootstrapLimit: UInt64 = 4 * 1_024 * 1_024,
+        boundaryReadLimit: UInt64 = 4 * 1_024 * 1_024
     ) {
         self.pollInterval = pollInterval
         self.initialReadLimit = initialReadLimit
         self.initialPromptBootstrapLimit = initialPromptBootstrapLimit
+        self.boundaryReadLimit = max(1, boundaryReadLimit)
     }
 
     deinit {
@@ -1777,15 +1843,14 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
             observation.offset = 0
             observation.pendingBuffer.removeAll(keepingCapacity: false)
             observation.snapshot = CodexRolloutSnapshot()
+            observation.shouldTrimLeadingPartialLine = false
+            observation.searchedTurnID = nil
+            observation.boundarySearch = nil
         }
 
         do {
             try fileHandle.seek(toOffset: observation.offset)
             let data = try fileHandle.readToEnd() ?? Data()
-            guard !data.isEmpty else {
-                return []
-            }
-
             observation.offset += UInt64(data.count)
             observation.pendingBuffer.append(data)
 
@@ -1795,12 +1860,22 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
             }
 
             let lines = completeLines(from: &observation.pendingBuffer)
-            guard !lines.isEmpty else {
-                return []
-            }
-
             let oldSnapshot = observation.snapshot
             lines.forEach { CodexRolloutReducer.apply(line: $0, to: &observation.snapshot) }
+
+            if let turnID = observation.snapshot.turnID, observation.snapshot.turnStartedAt == nil {
+                if observation.searchedTurnID != turnID {
+                    observation.searchedTurnID = turnID
+                    observation.boundarySearch = TurnBoundarySearch(turnID: turnID, offset: fileSize)
+                }
+                if var search = observation.boundarySearch, !search.finished {
+                    observation.snapshot.turnStartedAt = try search.read(from: fileHandle, budget: boundaryReadLimit)
+                    observation.boundarySearch = search
+                }
+            } else {
+                observation.boundarySearch = nil
+                observation.searchedTurnID = nil
+            }
 
             return CodexRolloutReducer.events(
                 from: oldSnapshot,

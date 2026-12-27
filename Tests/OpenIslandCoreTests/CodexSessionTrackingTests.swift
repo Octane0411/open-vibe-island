@@ -3,6 +3,123 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: ["different", "unidentified", "missing", "invalid-time"])
+    func tailRecoveryCannotBorrowAnotherBoundary(kind: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("rollout.jsonl")
+        let old = rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "A"])
+        let boundary = rolloutLine(timestamp: kind == "invalid-time" ? "invalid" : "2026-11-02T01:00:02Z",
+            type: "event_msg", payload: kind == "unidentified" ? ["type": "task_started"] : ["type": "task_started", "turn_id": kind == "different" ? "C" : "B"])
+        let padding = rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg", payload: ["type": "agent_message", "message": String(repeating: "x", count: 2_000)])
+        let completion = rolloutLine(timestamp: "2026-11-02T01:00:04Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "B"])
+        try ([old] + (kind == "missing" ? [] : [boundary]) + [padding, completion])
+            .joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
+        let recorder = RolloutWireRecorder()
+        let watcher = CodexRolloutWatcher(pollInterval: 3_600, initialReadLimit: 256, initialPromptBootstrapLimit: 128, boundaryReadLimit: 257)
+        defer { watcher.stop() }
+        watcher.eventHandler = { recorder.append($0) }
+        for _ in 0..<20 { watcher.sync(targets: [CodexRolloutWatchTarget(sessionID: "missing-start", transcriptPath: file.path)]) }
+        #expect(recorder.events.contains { if case .sessionCompleted = $0 { return true }; return false })
+        #expect(!recorder.events.contains { if case let .activityUpdated(p) = $0 { return p.startsNewTurn == true }; return false })
+    }
+
+    @Test(arguments: [false, true])
+    func tailBoundarySearchSurvivesPartialLinesAndReplacesObsoleteSearch(truncate: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("rollout.jsonl")
+        let startedB = rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "B"])
+        // A single oversized record must not grow search memory indefinitely.
+        let padding = rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg", payload: ["type": "agent_message", "message": String(repeating: "x", count: 1_100_000)])
+        let completedB = rolloutLine(timestamp: "2026-11-02T01:00:04Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "B"])
+        let partial = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\""
+        try ([startedB, padding, completedB].joined(separator: "\n") + "\n" + partial).write(to: file, atomically: true, encoding: .utf8)
+        let recorder = RolloutWireRecorder()
+        let watcher = CodexRolloutWatcher(pollInterval: 3_600, initialReadLimit: 512, initialPromptBootstrapLimit: 128, boundaryReadLimit: 64 * 1_024)
+        defer { watcher.stop() }
+        watcher.eventHandler = { recorder.append($0) }
+        let targets = [CodexRolloutWatchTarget(sessionID: "search-change", transcriptPath: file.path)]
+        watcher.sync(targets: targets)
+        if truncate {
+            let startedC = rolloutLine(timestamp: "2026-11-02T01:00:06Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "C"])
+            let completedC = rolloutLine(timestamp: "2026-11-02T01:00:07Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "C"])
+            try (startedC + "\n" + completedC + "\n").write(to: file, atomically: true, encoding: .utf8)
+        }
+        for _ in 0..<24 { watcher.sync(targets: targets) }
+        let boundaries = recorder.events.compactMap { event -> SessionActivityUpdated? in
+            if case let .activityUpdated(p) = event, p.startsNewTurn == true { return p }; return nil
+        }
+        #expect(boundaries.map(\.codexTurnID) == [truncate ? "C" : "B"])
+        #expect(boundaries.first?.codexTurnStartedAt == Date(timeIntervalSince1970: 1_793_581_200 + (truncate ? 6 : 2)))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func tailBootstrapRecoversMatchingTurnBeforeCompletion(completedBeforeAttach: Bool, delayedStatus: Bool) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("rollout.jsonl")
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        let started = rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "B"])
+        let padding = rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg", payload: ["type": "agent_message", "message": String(repeating: "x", count: 200_000)])
+        let activity = rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg", payload: ["type": "agent_message", "message": "B working"])
+        let completed = rolloutLine(timestamp: "2026-11-02T01:00:04Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "B", "last_agent_message": "B done"])
+        let lines = [started, padding, activity] + (completedBeforeAttach ? [completed] : [])
+        try lines.joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
+        let recorder = RolloutWireRecorder()
+        let watcher = CodexRolloutWatcher(pollInterval: 3_600, initialReadLimit: 512, initialPromptBootstrapLimit: 128,
+                                          boundaryReadLimit: 64 * 1_024)
+        defer { watcher.stop() }
+        watcher.eventHandler = { recorder.append($0) }
+        let targets = [CodexRolloutWatchTarget(sessionID: "tail-completion", transcriptPath: file.path)]
+        watcher.sync(targets: targets)
+        if !completedBeforeAttach {
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data((completed + "\n").utf8))
+        }
+        // Force several bounded polls with no timer or sleeps. Recovery must
+        // continue even when no further bytes are appended after completion.
+        for _ in 0..<8 { watcher.sync(targets: targets) }
+        var state = SessionState(sessions: [AgentSession(id: "tail-completion", title: "Codex", tool: .codex,
+            phase: .running, summary: "A working", updatedAt: start)])
+        state.apply(.sessionCompleted(SessionCompleted(sessionID: "tail-completion", summary: "A done", timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        if delayedStatus {
+            state.apply(.activityUpdated(SessionActivityUpdated(sessionID: "tail-completion", summary: "Idle", phase: .completed,
+                timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+        }
+        let deliveries = RolloutWireRecorder()
+        let relay = WatchNotificationRelay(eventSink: { event in
+            if case .sessionCompleted = event { deliveries.append(.sessionCompleted(SessionCompleted(sessionID: "tail-completion", summary: "Delivered", timestamp: start))) }
+        })
+        let events = recorder.events
+        let boundary = try #require(events.compactMap { event -> SessionActivityUpdated? in
+            if case let .activityUpdated(payload) = event, payload.startsNewTurn == true { return payload }; return nil
+        }.last)
+        #expect(boundary.codexTurnID == "B")
+        #expect(boundary.codexTurnStartedAt == start.addingTimeInterval(2))
+        for _ in 0..<2 {
+            for event in events {
+                if state.accepts(event) {
+                    if case let .activityUpdated(payload) = event, !state.acceptsRolloutActivity(payload) { continue }
+                    state.apply(event)
+                    relay.notifyEvent(event, session: state.session(id: "tail-completion"))
+                } else {
+                    state.applyRejectedEvent(event)
+                    if case let .sessionCompleted(payload) = event { relay.notifyLateCompletion(payload, session: state.session(id: "tail-completion")) }
+                }
+            }
+        }
+        #expect(state.session(id: "tail-completion")?.completionEvidence?.codexTurnID == "B")
+        #expect(state.session(id: "tail-completion")?.phase == .completed)
+        #expect(state.session(id: "tail-completion")?.summary == (delayedStatus ? "Idle" : "B done"))
+        #expect(deliveries.events.count == 1)
+    }
+
     @Test
     func discoveredCompletedTurnRetainsEvidenceForDelayedNextBoundary() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1883,6 +2000,13 @@ private func sessionMetaLine(
             "source": source,
         ]
     )
+}
+
+private final class RolloutWireRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [AgentEvent] = []
+    func append(_ event: AgentEvent) { lock.withLock { recorded.append(event) } }
+    var events: [AgentEvent] { lock.withLock { recorded } }
 }
 
 private extension AgentEvent {

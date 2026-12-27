@@ -60,6 +60,13 @@ if sending fails. Notification cards stay open until a send succeeds and show a
 localized error beside the actions when sending fails. Retrying clears the error;
 resolution or request replacement removes it. Feedback belongs to a particular
 request and send attempt, so a late result cannot alter a newer card or retry.
+Approval and answer commands carry the UUID of the request displayed on the
+island or Watch. The bridge compares it with the retained helper's request, or
+with current state when no helper exists, before resolving anything. Missing IDs,
+wrong action kinds, duplicate resolutions, and IDs from replaced cards are
+acknowledged without changing state or sending a directive. Legacy commands
+without IDs still decode but cannot resolve actions. Watch retries retain their
+original request ID until the bridge confirms resolution.
 When no helper owns a permission, the bridge publishes correlated
 cleanup instead of claiming to deliver an approval or denial to the agent.
 Codex app-server waiting flags preserve existing
@@ -114,8 +121,11 @@ identified turn starts without such an anchor rather than borrowing one from the
 previous turn. Session snapshots and registries preserve this distinction.
 They also retain the identified turn's observed start time independently of newer
 activity. A permission or question received before its turn boundary cannot
-prevent the accepted boundary from recording the turn ID. Activity evidence
-remains monotonic. Rejected boundaries retain the activity freshness check, so
+prevent the accepted boundary from recording the turn ID. Production-evidence
+updates keep activity monotonic. An accepted status identifying a different turn
+resets its production activity anchor to nil; the Watch cannot borrow the prior
+turn's activity to validate an unidentified late completion.
+Rejected boundaries retain the activity freshness check, so
 an older boundary cannot assign its ID to newer unidentified activity.
 An identified completion also retains its own timestamp separately from later
 status receipt times. After reconnect, a folded rollout boundary may advance the
@@ -149,6 +159,16 @@ different turn may reopen the session. Running snapshots from the same completed
 remain suppressed, and repeated completions remain deduplicated. The boundary
 carries its original start time separately from the final snapshot timestamp,
 so an initial poll of an already notified turn cannot invent newer activity.
+If tail loading finds a turn ID without its start, the watcher searches backward
+for the matching start record. It reads at most 4 MiB per poll in 64 KiB chunks
+and retains at most 1 MiB of a split line. Searches continue on later polls even
+when the file stops growing. Partial trailing records and oversized lines are
+skipped. A different or unidentified start stops recovery rather than supplying
+another turn's time. Discovering the missing start emits the boundary and current
+completion again so consumers can reconsider previously rejected delivery.
+Normal turn checks and Watch deduplication still apply. Truncation or a changed
+turn discards an obsolete search. A genuinely missing or invalid start is not
+invented.
 
 ```mermaid
 flowchart LR
