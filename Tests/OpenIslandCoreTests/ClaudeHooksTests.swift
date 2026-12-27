@@ -522,7 +522,8 @@ struct ClaudeHooksTests {
             Issue.record("Expected a Claude permission request event")
         }
 
-        try await observer.send(.resolvePermission(sessionID: "claude-session-1", resolution: .allowOnce()))
+        guard case let .permissionRequested(permission) = permissionEvent else { return }
+        try await observer.send(.resolvePermission(sessionID: "claude-session-1", resolution: .allowOnce(), requestID: permission.request.id))
 
         let response = try await responseTask
         guard case let .some(.claudeHookDirective(.permissionRequest(.allow(updatedInput, updatedPermissions)))) = response else {
@@ -604,6 +605,7 @@ struct ClaudeHooksTests {
             Issue.record("Expected a Claude AskUserQuestion event")
         }
 
+        guard case let .questionAsked(question) = questionEvent else { return }
         try await observer.send(
             .answerQuestion(
                 sessionID: "claude-session-question",
@@ -612,7 +614,8 @@ struct ClaudeHooksTests {
                         "Which environment?": "Staging",
                         "Which checks?": "Lint, Unit tests",
                     ]
-                )
+                ),
+                requestID: question.prompt.id
             )
         )
 

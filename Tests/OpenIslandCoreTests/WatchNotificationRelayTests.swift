@@ -8,6 +8,31 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [false, true])
+    func watchRetryRetainsRequestIdentityUntilResolution(isQuestion: Bool) {
+        let session = AgentSession(id: "watch-action", title: "Waiting", tool: .codex,
+                                   phase: .running, summary: "Working", updatedAt: .now)
+        let requestID = UUID()
+        let relay = WatchNotificationRelay(eventSink: { _ in })
+        let recorder = WatchActionRecorder()
+        relay.onResolvePermission = { sessionID, id, _ in recorder.append(sessionID: sessionID, requestID: id) }
+        relay.onAnswerQuestion = { sessionID, id, _ in recorder.append(sessionID: sessionID, requestID: id) }
+        let event: AgentEvent = isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: session.id, prompt: QuestionPrompt(id: requestID, title: "Choose", options: []), timestamp: .now))
+            : .permissionRequested(PermissionRequested(sessionID: session.id, request: PermissionRequest(id: requestID, title: "Approve", summary: "Tool", affectedPath: ""), timestamp: .now))
+        relay.notifyEvent(event, session: session)
+        let action = WatchResolutionRequest(requestID: requestID.uuidString, action: "allow")
+        relay.endpoint.onResolution?(action)
+        relay.endpoint.onResolution?(action)
+        #expect(recorder.requestIDs == [requestID, requestID])
+        #expect(recorder.sessionIDs == [session.id, session.id])
+        #expect(relay.pendingRequestCountForTests() == 1)
+        relay.resolvePendingRequest(sessionID: session.id, requestID: requestID)
+        relay.endpoint.onResolution?(action)
+        #expect(recorder.requestIDs == [requestID, requestID])
+        #expect(relay.pendingRequestCountForTests() == 0)
+    }
+
     @Test(arguments: [false, true], ["resolved", "restored", "newer-unidentified", "newer-identified", "older-boundary"])
     func requestAndIdleBeforeFoldedBoundaryPreserveTurnOrdering(isQuestion: Bool, scenario: String) throws {
         let start = Date(timeIntervalSince1970: 10_000)
@@ -648,6 +673,14 @@ struct WatchNotificationRelayTests {
         #expect(relay.pendingRequestCountForTests(sessionID: sessionA.id) == 0)
         #expect(relay.pendingRequestCountForTests(sessionID: sessionB.id) == 1)
     }
+}
+
+private final class WatchActionRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var actions: [(String, UUID)] = []
+    func append(sessionID: String, requestID: UUID) { lock.withLock { actions.append((sessionID, requestID)) } }
+    var requestIDs: [UUID] { lock.withLock { actions.map { $0.1 } } }
+    var sessionIDs: [String] { lock.withLock { actions.map { $0.0 } } }
 }
 
 private final class WatchEventRecorder: @unchecked Sendable {

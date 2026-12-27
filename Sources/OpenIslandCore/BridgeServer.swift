@@ -362,7 +362,11 @@ public final class BridgeServer: @unchecked Sendable {
             )
             send(.response(.acknowledged), to: clientID)
 
-        case let .resolvePermission(sessionID, resolution):
+        case let .resolvePermission(sessionID, resolution, requestID):
+            guard let requestID, requestID == actionRequestID(sessionID: sessionID, isQuestion: false) else {
+                send(.response(.acknowledged), to: clientID)
+                return
+            }
             if pendingClaudeInteractions[sessionID] != nil {
                 resolvePendingClaudeInteraction(sessionID: sessionID, resolution: resolution)
                 send(.response(.acknowledged), to: clientID)
@@ -431,7 +435,11 @@ public final class BridgeServer: @unchecked Sendable {
             resolvePendingApproval(sessionID: sessionID, resolution: resolution)
             send(.response(.acknowledged), to: clientID)
 
-        case let .answerQuestion(sessionID, response):
+        case let .answerQuestion(sessionID, response, requestID):
+            guard let requestID, requestID == actionRequestID(sessionID: sessionID, isQuestion: true) else {
+                send(.response(.acknowledged), to: clientID)
+                return
+            }
             if pendingClaudeInteractions[sessionID] != nil {
                 resolvePendingClaudeQuestion(sessionID: sessionID, response: response)
                 send(.response(.acknowledged), to: clientID)
@@ -3866,6 +3874,25 @@ public final class BridgeServer: @unchecked Sendable {
         }
 
         return .object(updatedObject)
+    }
+
+    /// Pending helpers own action identity even when an app snapshot is stale.
+    /// Missing or mismatched IDs never authorize another request in the session.
+    private func actionRequestID(sessionID: String, isQuestion: Bool) -> UUID? {
+        let session: AgentSession?
+        if let pending = pendingClaudeInteractions[sessionID] {
+            session = pending.session
+        } else if let pending = pendingOpenCodeInteractions[sessionID] {
+            session = pending.session
+        } else if let pending = pendingApprovals[sessionID] {
+            session = pending.session
+        } else if pendingCursorInteractions[sessionID] != nil {
+            // Cursor currently has no retained actionable request identity.
+            return nil
+        } else {
+            session = localState.session(id: sessionID)
+        }
+        return isQuestion ? session?.questionPrompt?.id : session?.permissionRequest?.id
     }
 
     private func emitResolution(

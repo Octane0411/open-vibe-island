@@ -7,6 +7,30 @@ import OpenIslandCore
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
+    func staleCardCannotSendForItsReplacement(isQuestion: Bool) async throws {
+        let sender = ControlledActionSender()
+        defer { sender.finishAll() }
+        let model = AppModel(bridgeCommandSender: { try await sender.send($0) })
+        let oldCard = Self.pendingSession(isQuestion: isQuestion)
+        let replacement = Self.pendingSession(isQuestion: isQuestion)
+        model.state = SessionState(sessions: [replacement])
+        #expect(Self.sendAction(model, session: oldCard, isQuestion: isQuestion) == nil)
+        if !isQuestion {
+            #expect(model.approvePermission(for: oldCard.id, requestID: oldCard.actionableRequestID, action: .allowOnce) == nil)
+        }
+        #expect(sender.commands.isEmpty)
+        let task = try #require(Self.sendAction(model, session: replacement, isQuestion: isQuestion))
+        await sender.waitForSend(0)
+        switch try #require(sender.commands.first) {
+        case let .resolvePermission(_, _, id), let .answerQuestion(_, _, id):
+            #expect(id == replacement.actionableRequestID)
+        default: Issue.record("Expected action command")
+        }
+        try sender.finish(0)
+        await task.value
+    }
+
+    @Test(arguments: [false, true])
     func foldedRolloutAfterReconnectNotifiesWithoutReplacingIdlePresentation(isQuestion: Bool) throws {
         let recorder = AppWatchEventRecorder()
         let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
@@ -255,9 +279,9 @@ struct BridgeEventIntegrationTests {
 
         let task: Task<Void, Never>?
         if usesAction {
-            task = model.approvePermission(for: "approval-context", action: approved ? .allowOnce : .deny)
+            task = model.approvePermission(for: "approval-context", requestID: request.id, action: approved ? .allowOnce : .deny)
         } else {
-            task = model.approvePermission(for: "approval-context", approved: approved)
+            task = model.approvePermission(for: "approval-context", requestID: request.id, approved: approved)
         }
         let sendTask = try #require(task)
         await sendTask.value
@@ -336,7 +360,7 @@ struct BridgeEventIntegrationTests {
             summary: prompt.title, updatedAt: timestamp, questionPrompt: prompt
         )
         model.state = SessionState(sessions: [pending])
-        let task = try #require(model.answerQuestion(for: pending.id, answer: QuestionPromptResponse(answer: "Yes")))
+        let task = try #require(model.answerQuestion(for: pending.id, requestID: prompt.id, answer: QuestionPromptResponse(answer: "Yes")))
         await task.value
         #expect(model.state.session(id: pending.id)?.questionPrompt == prompt)
         #expect(model.state.session(id: pending.id)?.actionableRequestAt == timestamp)
@@ -387,7 +411,7 @@ struct BridgeEventIntegrationTests {
         let model = AppModel()
         let pending = Self.pendingSession(isQuestion: false)
         model.state = SessionState(sessions: [pending])
-        let task = try #require(model.approvePermission(for: pending.id, approved: true))
+        let task = try #require(model.approvePermission(for: pending.id, requestID: pending.actionableRequestID, approved: true))
         await task.value
         #expect(model.state.session(id: pending.id) == pending)
         #expect(model.actionSendError(for: pending.id) == model.lang.t("action.sendFailed"))
@@ -443,8 +467,8 @@ struct BridgeEventIntegrationTests {
 
     private static func sendAction(_ model: AppModel, session: AgentSession, isQuestion: Bool) -> Task<Void, Never>? {
         isQuestion
-            ? model.answerQuestion(for: session.id, answer: QuestionPromptResponse(answer: "Yes"))
-            : model.approvePermission(for: session.id, approved: true)
+            ? model.answerQuestion(for: session.id, requestID: session.actionableRequestID, answer: QuestionPromptResponse(answer: "Yes"))
+            : model.approvePermission(for: session.id, requestID: session.actionableRequestID, approved: true)
     }
 
     @Test(arguments: [false, true])

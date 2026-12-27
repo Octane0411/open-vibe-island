@@ -6,6 +6,98 @@ import Testing
 /// Exercises live request resolution without registration catch-up. These
 /// contracts must hold before the separate bridge transport fix is installed.
 struct SessionInteractionIntegrationTests {
+    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"])
+    func staleCommandsCannotResolveReplacementHelper(kind: String) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connect(to: url)
+        defer { close(observer) }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        _ = try readUntil(from: observer) { if case .response = $0 { return true }; return false }
+        let client = BridgeCommandClient(socketURL: url)
+        let id = "replacement-helper"
+        let isQuestion = kind.hasSuffix("question")
+        let hook: BridgeCommand
+        if kind == "codex-permission" {
+            hook = .processCodexHook(CodexHookPayload(cwd: "/tmp", hookEventName: .permissionRequest,
+                model: "test", permissionMode: .default, sessionID: id, transcriptPath: nil))
+        } else if kind.hasPrefix("opencode") {
+            hook = .processOpenCodeHook(OpenCodeHookPayload(hookEventName: isQuestion ? .questionAsked : .permissionRequest,
+                sessionID: id, cwd: "/tmp", toolName: "Bash", questionText: "Choose"))
+        } else {
+            hook = .processClaudeHook(ClaudeHookPayload(cwd: "/tmp", hookEventName: .permissionRequest, sessionID: id,
+                toolName: isQuestion ? "AskUserQuestion" : "Bash",
+                toolInput: isQuestion ? .object(["questions": .array([.object([
+                    "question": .string("Choose"), "header": .string("Choice"),
+                    "options": .array([.object(["label": .string("Yes")])]),
+                ])])]) : .object(["command": .string("pwd")])))
+        }
+        func action(_ requestID: UUID?) -> BridgeCommand {
+            isQuestion
+                ? .answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Yes"), requestID: requestID)
+                : .resolvePermission(sessionID: id, resolution: .allowOnce(), requestID: requestID)
+        }
+        var previousRequestID: UUID?
+        for _ in 0..<2 {
+            let helper = try connect(to: url)
+            defer { close(helper) }
+            try writeAll(BridgeCodec.encodeLine(.command(hook)), to: helper)
+            _ = try readUntil(from: observer) {
+                if case .event(.permissionRequested) = $0 { return true }
+                if case .event(.questionAsked) = $0 { return true }
+                return false
+            }
+            let pending = try #require(server.sessionStateSnapshotForTests().session(id: id))
+            let requestID = try #require(pending.actionableRequestID)
+            try #require(pending.phase == (isQuestion ? .waitingForAnswer : .waitingForApproval))
+            #expect(requestID != previousRequestID)
+            // Preserve the helper's identity despite a stale app snapshot.
+            server.updateStateSnapshot(SessionState())
+            #expect(server.sessionStateSnapshotForTests().session(id: id) == nil)
+            let wrongKind: BridgeCommand = isQuestion
+                ? .resolvePermission(sessionID: id, resolution: .allowOnce(), requestID: requestID)
+                : .answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Wrong"), requestID: requestID)
+            for command in [action(previousRequestID ?? UUID()), action(nil), wrongKind] {
+                #expect(try client.send(command, timeout: 5) == .acknowledged)
+                // No resolution, snapshot restoration or helper directive is allowed.
+                #expect(server.sessionStateSnapshotForTests().session(id: id) == nil)
+            }
+            #expect(try client.send(action(requestID), timeout: 5) == .acknowledged)
+            let replies = try readUntil(from: helper) { if case .response = $0 { return true }; return false }
+            #expect(replies.contains { if case .response = $0 { return true }; return false })
+            let resolved = try #require(server.sessionStateSnapshotForTests().session(id: id))
+            #expect(resolved.actionableRequestID == nil)
+            #expect(resolved.phase == .running)
+            // Repeating a successfully handled command must also be harmless.
+            #expect(try client.send(action(requestID), timeout: 5) == .acknowledged)
+            #expect(server.sessionStateSnapshotForTests().session(id: id) == resolved)
+            previousRequestID = requestID
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func staleCommandsCannotClearReplacementWithoutHelper(isQuestion: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let client = BridgeCommandClient(socketURL: url)
+        let pending = AgentSession(id: "no-helper", title: "Waiting", tool: .hermes,
+            phase: isQuestion ? .waitingForAnswer : .waitingForApproval, summary: "Waiting", updatedAt: .now,
+            permissionRequest: isQuestion ? nil : PermissionRequest(title: "Tool", summary: "Approve", affectedPath: ""),
+            questionPrompt: isQuestion ? QuestionPrompt(title: "Choose", options: ["Yes"]) : nil)
+        server.updateStateSnapshot(SessionState(sessions: [pending]))
+        for requestID in [UUID(), nil] {
+            let command: BridgeCommand = isQuestion
+                ? .answerQuestion(sessionID: pending.id, response: QuestionPromptResponse(answer: "Yes"), requestID: requestID)
+                : .resolvePermission(sessionID: pending.id, resolution: .allowOnce(), requestID: requestID)
+            #expect(try client.send(command, timeout: 5) == .acknowledged)
+            #expect(server.sessionStateSnapshotForTests().session(id: pending.id) == pending)
+        }
+    }
+
     @Test
     func codexHookPreservesTurnIdentityOnTheWire() throws {
         let url = BridgeSocketLocation.uniqueTestURL()
@@ -71,7 +163,7 @@ struct SessionInteractionIntegrationTests {
         server.updateStateSnapshot(receiver)
         let resolution: PermissionResolution = approved ? .allowOnce() : .deny(message: nil, interrupt: false)
         #expect(try BridgeCommandClient(socketURL: url).send(
-            .resolvePermission(sessionID: id, resolution: resolution), timeout: 5
+            .resolvePermission(sessionID: id, resolution: resolution, requestID: pending.actionableRequestID), timeout: 5
         ) == .acknowledged)
         let envelopes = try readUntil(from: observer) {
             if case .event(.actionableStateResolved) = $0 { return true }; return false
@@ -151,8 +243,8 @@ struct SessionInteractionIntegrationTests {
             try #require(shutdown(helper, SHUT_RDWR) == 0)
         } else {
             let command: BridgeCommand = isQuestion
-                ? .answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Staging"))
-                : .resolvePermission(sessionID: id, resolution: .allowOnce())
+                ? .answerQuestion(sessionID: id, response: QuestionPromptResponse(answer: "Staging"), requestID: requestID)
+                : .resolvePermission(sessionID: id, resolution: .allowOnce(), requestID: requestID)
             #expect(try BridgeCommandClient(socketURL: url).send(command, timeout: 5) == .acknowledged)
             let replies = try readUntil(from: helper) { if case .response = $0 { return true }; return false }
             #expect(replies.contains { if case .response = $0 { return true }; return false })
