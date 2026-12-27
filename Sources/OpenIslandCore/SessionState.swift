@@ -561,15 +561,18 @@ public struct SessionState: Equatable, Sendable {
             guard accepted || matchesTurn || evidence.codexTurnID == nil else { return false }
             if turnID == nil, evidence.codexTurnID != nil, !startsNewTurn,
                timestamp < (session.lastActivityAt ?? .distantPast) { return false }
+            let activityTime = timestamp.timeIntervalSince1970
+            // Rejected events still need fresh evidence before supplying an ID.
+            guard accepted || activityTime >= (evidence.activity ?? -.infinity) else { return false }
             // A permission or question can reach us after this turn began but
             // before its boundary. Keep that activity while recording identity.
-            evidence.activity = max(evidence.activity ?? -.infinity, timestamp.timeIntervalSince1970)
+            evidence.activity = max(evidence.activity ?? -.infinity, activityTime)
             if startsNewTurn || turnID != nil {
                 if evidence.codexTurnID != turnID { evidence.codexTurnStartedAt = nil }
                 evidence.codexTurnID = turnID
                 if startsNewTurn {
                     evidence.codexTurnStartedAt = turnID == nil ? nil
-                        : min(evidence.codexTurnStartedAt ?? .infinity, timestamp.timeIntervalSince1970)
+                        : min(evidence.codexTurnStartedAt ?? .infinity, activityTime)
                 }
             }
         }
