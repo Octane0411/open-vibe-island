@@ -406,12 +406,43 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
     public var codexTurnStartedAt: TimeInterval?
     /// Completion evidence must survive later anonymous status observations.
     public var codexTurnCompletedAt: TimeInterval?
+    /// Activity explicitly attributed to codexTurnID. Unidentified requests
+    /// advance activity without being assigned to the previous completed turn.
+    public var codexTurnActivityAt: TimeInterval?
 
     public init(activity: Date?, codexTurnID: String? = nil, codexTurnStartedAt: Date? = nil, codexTurnCompletedAt: Date? = nil) {
         self.activity = activity?.timeIntervalSince1970
         self.codexTurnID = codexTurnID
         self.codexTurnStartedAt = codexTurnStartedAt?.timeIntervalSince1970
         self.codexTurnCompletedAt = codexTurnCompletedAt?.timeIntervalSince1970
+        self.codexTurnActivityAt = codexTurnID == nil ? nil : self.activity
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case activity, codexTurnID, codexTurnStartedAt, codexTurnCompletedAt, codexTurnActivityAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        activity = try values.decodeIfPresent(TimeInterval.self, forKey: .activity)
+        codexTurnID = try values.decodeIfPresent(String.self, forKey: .codexTurnID)
+        codexTurnStartedAt = try values.decodeIfPresent(TimeInterval.self, forKey: .codexTurnStartedAt)
+        codexTurnCompletedAt = try values.decodeIfPresent(TimeInterval.self, forKey: .codexTurnCompletedAt)
+        // Old snapshots do not distinguish attributed and unidentified activity.
+        // Retain their conservative freshness bound until new evidence arrives.
+        codexTurnActivityAt = values.contains(.codexTurnActivityAt)
+            ? try values.decodeIfPresent(TimeInterval.self, forKey: .codexTurnActivityAt)
+            : (codexTurnID == nil ? nil : activity)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(activity, forKey: .activity)
+        try values.encodeIfPresent(codexTurnID, forKey: .codexTurnID)
+        try values.encodeIfPresent(codexTurnStartedAt, forKey: .codexTurnStartedAt)
+        try values.encodeIfPresent(codexTurnCompletedAt, forKey: .codexTurnCompletedAt)
+        // Explicit null distinguishes known absence from the legacy fallback.
+        try values.encode(codexTurnActivityAt, forKey: .codexTurnActivityAt)
     }
 }
 
