@@ -129,6 +129,122 @@ struct BridgeSlowClientTests {
         #expect(events.isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func lateObserverRecoversPendingInteraction(isQuestion: Bool) throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+
+        let existingObserver = try connectRawClient(to: socketURL)
+        defer { close(existingObserver) }
+        let registration = try BridgeCodec.encodeLine(.command(.registerClient(role: .observer)))
+        try writeAll(registration, to: existingObserver)
+        _ = try readThroughResponse(from: existingObserver)
+
+        // Connect before the hook, but deliberately delay registration until
+        // the server has stored the interaction. This pins the startup race.
+        let lateObserver = try connectRawClient(to: socketURL)
+        defer { close(lateObserver) }
+        let helper = try connectRawClient(to: socketURL)
+        defer { close(helper) }
+        let sessionID = "late-observer-session"
+        let toolInput: ClaudeHookJSONValue = isQuestion
+            ? .object(["questions": .array([.object([
+                "question": .string("Which environment?"),
+                "header": .string("Env"),
+                "options": .array([.object([
+                    "label": .string("Staging"),
+                    "description": .string("Use staging"),
+                ])]),
+                "multiSelect": .boolean(false),
+            ])])])
+            : .object(["command": .string("pwd")])
+        let payload = ClaudeHookPayload(
+            cwd: "/tmp/worktree",
+            hookEventName: .permissionRequest,
+            sessionID: sessionID,
+            toolName: isQuestion ? "AskUserQuestion" : "Bash",
+            toolInput: toolInput,
+            toolUseID: "late-tool-use"
+        )
+        try writeAll(BridgeCodec.encodeLine(.command(.processClaudeHook(payload))), to: helper)
+        let phase: SessionPhase = isQuestion ? .waitingForAnswer : .waitingForApproval
+        let deadline = Date().addingTimeInterval(5)
+        while server.sessionStateSnapshotForTests().session(id: sessionID)?.phase != phase,
+              Date() < deadline {
+            usleep(10_000)
+        }
+        let expected = try #require(server.sessionStateSnapshotForTests().session(id: sessionID))
+        try #require(expected.phase == phase)
+
+        // AppModel can push a snapshot that has not seen the missed event.
+        // Pending hook records must retain enough context to recover it.
+        server.updateStateSnapshot(SessionState())
+
+        try writeAll(registration, to: lateObserver)
+        let replay = try readThroughResponse(from: lateObserver)
+        var recovered = SessionState()
+        let events = replay.compactMap { envelope -> AgentEvent? in
+            if case let .event(event) = envelope { return event }
+            return nil
+        }
+        #expect(events.count == 2)
+        for event in events { recovered.apply(event) }
+        let session = try #require(recovered.session(id: sessionID))
+        #expect(session.phase == phase)
+        #expect(session.title == expected.title)
+        #expect(session.tool == expected.tool)
+        #expect(session.jumpTarget == expected.jumpTarget)
+        #expect(session.claudeMetadata == expected.claudeMetadata)
+        #expect(session.permissionRequest == expected.permissionRequest)
+        #expect(session.questionPrompt == expected.questionPrompt)
+
+        // Re-registering is a barrier for all prior events on this socket.
+        // Catch-up must neither rebroadcast to existing observers nor repeat.
+        try writeAll(registration, to: existingObserver)
+        let existing = try readThroughResponse(from: existingObserver)
+        #expect(existing.filter { envelope in
+            if case .event(.permissionRequested) = envelope { return true }
+            if case .event(.questionAsked) = envelope { return true }
+            return false
+        }.count == 1)
+        try writeAll(registration, to: lateObserver)
+        #expect(try readThroughResponse(from: lateObserver) == [.response(.acknowledged)])
+
+        let resolution: BridgeCommand = isQuestion
+            ? .answerQuestion(sessionID: sessionID, response: QuestionPromptResponse(
+                answers: ["Which environment?": "Staging"]
+            ))
+            : .resolvePermission(sessionID: sessionID, resolution: .allowOnce())
+        #expect(try BridgeCommandClient(socketURL: socketURL).send(resolution, timeout: 5) == .acknowledged)
+        let reply = try readThroughResponse(from: helper)
+        #expect(reply.count == 2)
+        #expect(reply.first == .hello(BridgeHello()))
+        guard case let .response(.claudeHookDirective(.permissionRequest(.allow(updatedInput, _)))) = reply.last else {
+            Issue.record("Expected the recovered interaction to return an allow directive")
+            return
+        }
+        if isQuestion {
+            guard case let .object(input)? = updatedInput else {
+                Issue.record("Expected updated question input")
+                return
+            }
+            #expect(input["answers"] == .object(["Which environment?": .string("Staging")]))
+        } else {
+            #expect(updatedInput == toolInput)
+        }
+
+        // A reconnect after resolution must not resurrect the old card, even
+        // if the app has not yet pushed its updated session snapshot.
+        let reconnect = try connectRawClient(to: socketURL)
+        defer { close(reconnect) }
+        try writeAll(registration, to: reconnect)
+        #expect(try readThroughResponse(from: reconnect) == [
+            .hello(BridgeHello()), .response(.acknowledged),
+        ])
+    }
+
     @Test
     func commandClientGivesUpOnAWriteTheServerNeverReads() throws {
         let socketURL = BridgeSocketLocation.uniqueTestURL()
@@ -177,6 +293,32 @@ struct BridgeSlowClientTests {
         guard case .requestTimedOut? = outcome.error as? BridgeTransportError else {
             Issue.record("Expected requestTimedOut, got \(String(describing: outcome.error))")
             return
+        }
+    }
+}
+
+/// Reads through the command acknowledgement with a bounded blocking read.
+/// Registration acknowledges after catch-up, so it also acts as a barrier.
+private func readThroughResponse(from fileDescriptor: Int32) throws -> [BridgeEnvelope] {
+    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+    guard setsockopt(fileDescriptor, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                     socklen_t(MemoryLayout<timeval>.size)) != -1 else {
+        throw BridgeTransportError.systemCallFailed("setsockopt", errno)
+    }
+    var buffer = Data()
+    var scanCursor = 0
+    var envelopes: [BridgeEnvelope] = []
+    var bytes = [UInt8](repeating: 0, count: 8_192)
+    while true {
+        let count = read(fileDescriptor, &bytes, bytes.count)
+        guard count > 0 else {
+            throw BridgeTransportError.systemCallFailed("read", errno)
+        }
+        buffer.append(bytes, count: count)
+        let messages = try BridgeCodec.decodeLines(from: &buffer, scanCursor: &scanCursor)
+        envelopes += messages
+        if messages.contains(where: { if case .response = $0 { return true }; return false }) {
+            return envelopes
         }
     }
 }

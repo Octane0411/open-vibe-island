@@ -15,6 +15,7 @@ public final class BridgeServer: @unchecked Sendable {
     private struct PendingApproval {
         let clientID: UUID
         let hookEventName: CodexHookEventName
+        let session: AgentSession?
     }
 
     private struct PendingClaudeToolContext {
@@ -43,6 +44,7 @@ public final class BridgeServer: @unchecked Sendable {
 
         let clientID: UUID
         let kind: Kind
+        let session: AgentSession?
     }
 
     private struct PendingOpenCodeInteraction {
@@ -53,6 +55,7 @@ public final class BridgeServer: @unchecked Sendable {
 
         let clientID: UUID
         let kind: Kind
+        let session: AgentSession?
     }
 
     private struct Listener {
@@ -346,8 +349,12 @@ public final class BridgeServer: @unchecked Sendable {
                 return
             }
 
+            let needsCatchUp = client.role != .observer && role == .observer
             client.role = role
             clients[clientID] = client
+            if needsCatchUp {
+                replayPendingInteractions(to: clientID)
+            }
             send(.response(.acknowledged), to: clientID)
 
         case let .requestQuestion(sessionID, prompt):
@@ -597,7 +604,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingApprovals[payload.sessionID] = PendingApproval(
                 clientID: clientID,
-                hookEventName: .preToolUse
+                hookEventName: .preToolUse,
+                session: localState.session(id: payload.sessionID)
             )
 
         case .permissionRequest:
@@ -625,7 +633,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingApprovals[payload.sessionID] = PendingApproval(
                 clientID: clientID,
-                hookEventName: .permissionRequest
+                hookEventName: .permissionRequest,
+                session: localState.session(id: payload.sessionID)
             )
 
         case .postToolUse:
@@ -788,7 +797,8 @@ public final class BridgeServer: @unchecked Sendable {
 
                 pendingClaudeInteractions[payload.sessionID] = PendingClaudeInteraction(
                     clientID: clientID,
-                    kind: .question(payload, prompt)
+                    kind: .question(payload, prompt),
+                    session: localState.session(id: payload.sessionID)
                 )
             } else {
                 let suggestions = payload.permissionSuggestions ?? []
@@ -814,7 +824,8 @@ public final class BridgeServer: @unchecked Sendable {
 
                 pendingClaudeInteractions[payload.sessionID] = PendingClaudeInteraction(
                     clientID: clientID,
-                    kind: .permission(payload)
+                    kind: .permission(payload),
+                    session: localState.session(id: payload.sessionID)
                 )
             }
 
@@ -1190,7 +1201,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingOpenCodeInteractions[payload.sessionID] = PendingOpenCodeInteraction(
                 clientID: clientID,
-                kind: .permission(payload)
+                kind: .permission(payload),
+                session: localState.session(id: payload.sessionID)
             )
 
         case .questionAsked:
@@ -1210,7 +1222,8 @@ public final class BridgeServer: @unchecked Sendable {
 
             pendingOpenCodeInteractions[payload.sessionID] = PendingOpenCodeInteraction(
                 clientID: clientID,
-                kind: .question(payload)
+                kind: .question(payload),
+                session: localState.session(id: payload.sessionID)
             )
 
         case .stop:
@@ -3939,6 +3952,51 @@ public final class BridgeServer: @unchecked Sendable {
 
     private func hasSession(id: String) -> Bool {
         localState.session(id: id) != nil || localState.session(id: id) != nil
+    }
+
+    /// Catch up only the newly registered observer. Keep the session context
+    /// with the pending hook: AppModel snapshots may not yet contain events
+    /// missed before registration, and resolved hooks must not be replayed.
+    private func replayPendingInteractions(to clientID: UUID) {
+        let sessions = pendingApprovals.values.compactMap(\.session)
+            + pendingClaudeInteractions.values.compactMap(\.session)
+            + pendingOpenCodeInteractions.values.compactMap(\.session)
+
+        for session in sessions.sorted(by: { $0.id < $1.id }) {
+            send(.event(.sessionStarted(SessionStarted(
+                sessionID: session.id,
+                title: session.title,
+                tool: session.tool,
+                origin: session.origin,
+                initialPhase: session.phase,
+                summary: session.summary,
+                timestamp: session.updatedAt,
+                jumpTarget: session.jumpTarget,
+                codexMetadata: session.codexMetadata,
+                claudeMetadata: session.claudeMetadata,
+                geminiMetadata: session.geminiMetadata,
+                openCodeMetadata: session.openCodeMetadata,
+                cursorMetadata: session.cursorMetadata,
+                piMetadata: session.piMetadata,
+                hermesMetadata: session.hermesMetadata,
+                antigravityMetadata: session.antigravityMetadata,
+                isRemote: session.isRemote
+            ))), to: clientID)
+
+            if let request = session.permissionRequest {
+                send(.event(.permissionRequested(PermissionRequested(
+                    sessionID: session.id,
+                    request: request,
+                    timestamp: session.updatedAt
+                ))), to: clientID)
+            } else if let prompt = session.questionPrompt {
+                send(.event(.questionAsked(QuestionAsked(
+                    sessionID: session.id,
+                    prompt: prompt,
+                    timestamp: session.updatedAt
+                ))), to: clientID)
+            }
+        }
     }
 
     private func send(_ envelope: BridgeEnvelope, to clientID: UUID) {

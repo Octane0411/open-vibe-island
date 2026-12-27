@@ -18,6 +18,14 @@ OpenIslandHooks CLI                   open-island.ts
 ```
 Blocking hook sources receive a `BridgeResponse` through `OpenIslandHooks` stdout. Pi-family extension events do not block the agent.
 
+Bridge events go only to clients registered as observers. Hook helpers receive
+the bridge greeting and their own response. On first registration, an observer
+receives session context and any pending blocking permission or question requests
+before its registration acknowledgement. Catch-up goes only to that observer;
+repeated registration on the same connection does not replay it. Pending hook
+records retain their session context even if an app snapshot has not seen the
+request yet, and resolving or disconnecting a hook removes it from catch-up.
+
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 
 ## Skip Hooks For Delegated Control
