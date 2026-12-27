@@ -5,6 +5,28 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+    @Test(arguments: [false, true])
+    func rejectedOldBoundaryCannotIdentifyANewerUnidentifiedTurn(replay: Bool) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "unidentified-current", title: "Codex", tool: .codex,
+                                   phase: .running, summary: "Current turn", updatedAt: start.addingTimeInterval(5))
+        session.completionEvidence = SessionCompletionEvidence(activity: start.addingTimeInterval(5))
+        var state = SessionState(sessions: [session])
+        let boundary = AgentEvent.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "Old turn", phase: .running,
+                                                                         timestamp: start.addingTimeInterval(4), codexTurnID: "old", startsNewTurn: true,
+                                                                         codexTurnStartedAt: start.addingTimeInterval(2)))
+        let delivered = replay ? AgentEvent.replayed(boundary) : boundary
+        #expect(!state.accepts(delivered))
+        state.apply(delivered)
+        #expect(state.session(id: session.id) == session)
+        let completion = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Current done",
+                                                                       timestamp: start.addingTimeInterval(6), codexTurnID: "current"))
+        #expect(state.accepts(completion))
+        state.apply(completion)
+        #expect(state.session(id: session.id)?.phase == .completed)
+        #expect(state.session(id: session.id)?.completionEvidence?.codexTurnID == "current")
+    }
+
     @Test(arguments: [false, true], [false, true])
     func acceptedBoundaryPreservesLaterRequestActivity(isQuestion: Bool, cleanupBeforeBoundary: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)

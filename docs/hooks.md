@@ -115,7 +115,8 @@ previous turn. Session snapshots and registries preserve this distinction.
 They also retain the identified turn's observed start time independently of newer
 activity. A permission or question received before its turn boundary cannot
 prevent the accepted boundary from recording the turn ID. Activity evidence
-remains monotonic.
+remains monotonic. Rejected boundaries retain the activity freshness check, so
+an older boundary cannot assign its ID to newer unidentified activity.
 
 When the previous Watch completion had no ID, a matching observed start still
 requires a completion newer than that delivery. A delayed receipt-timed start
