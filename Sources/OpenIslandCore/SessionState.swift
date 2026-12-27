@@ -214,6 +214,7 @@ public struct SessionState: Equatable, Sendable {
                 session.isProcessAlive = previous?.isProcessAlive ?? false
                 session.processNotSeenCount = previous?.processNotSeenCount ?? 0
                 if let previous {
+                    session.updatedAt = max(previous.updatedAt, payload.timestamp)
                     let latestSignal = [
                         previous.lastActivityAt, previous.lastCompletionAt,
                         previous.lastHeartbeatAt, previous.heartbeatReconnectStartedAt,
