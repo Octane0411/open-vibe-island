@@ -685,7 +685,11 @@ public final class CodexRolloutDiscovery: @unchecked Sendable {
         )
         if let turnID = snapshot.turnID {
             var session = record.session
-            session.completionEvidence = SessionCompletionEvidence(activity: session.lastActivityAt, codexTurnID: turnID)
+            session.completionEvidence = SessionCompletionEvidence(
+                activity: session.lastActivityAt, codexTurnID: turnID,
+                codexTurnStartedAt: snapshot.turnStartedAt,
+                codexTurnCompletedAt: snapshot.isCompleted ? snapshot.updatedAt : nil
+            )
             record.lifecycleClock = SessionLifecycleClock(session: session)
         }
         return record

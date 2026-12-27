@@ -5,6 +5,76 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+    @Test(arguments: [false, true])
+    func lateAttributedEvidenceStillRejectsAnOlderBoundary(isCompletion: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "late-attribution", title: "Codex", tool: .codex,
+                                   phase: .running, summary: "A working", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: start, codexTurnID: "A", codexTurnStartedAt: start)
+        var state = SessionState(sessions: [session])
+        state.apply(.permissionRequested(PermissionRequested(sessionID: session.id,
+            request: PermissionRequest(title: "Tool", summary: "Approve", affectedPath: ""), timestamp: start.addingTimeInterval(3))))
+        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "Idle", phase: .completed,
+            timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+        let late: AgentEvent = isCompletion
+            ? .sessionCompleted(SessionCompleted(sessionID: session.id, summary: "A done", timestamp: start.addingTimeInterval(2.5), codexTurnID: "A"))
+            : .activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "A tool", phase: .running,
+                                                       timestamp: start.addingTimeInterval(2.5), codexTurnID: "A"))
+        #expect(!state.accepts(late))
+        state.applyRejectedEvent(late)
+        let boundary = AgentEvent.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "Old B", phase: .running,
+            timestamp: start.addingTimeInterval(4), codexTurnID: "B", startsNewTurn: true, codexTurnStartedAt: start.addingTimeInterval(2)))
+        state.applyRejectedEvent(boundary)
+        let after = try #require(state.session(id: session.id))
+        #expect(after.completionEvidence?.codexTurnID == "A")
+        let attributedSignal = isCompletion ? after.completionEvidence?.codexTurnCompletedAt : after.completionEvidence?.codexTurnActivityAt
+        #expect(attributedSignal == start.addingTimeInterval(2.5).timeIntervalSince1970)
+        #expect(after.completionEvidence?.activity == start.addingTimeInterval(3).timeIntervalSince1970)
+        #expect(after.summary == "Idle")
+        #expect(after.lastCompletionAt == start.addingTimeInterval(5))
+    }
+
+    @Test(arguments: ["request", "identified-activity", "unidentified-turn", "unidentified-activity"])
+    func rejectedBoundarySeparatesTurnHistoryFromUnidentifiedActivity(kind: String) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let id = "attributed-activity"
+        var state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "Working", updatedAt: start)])
+        state.apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done", timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        if kind == "request" {
+            state.apply(.permissionRequested(PermissionRequested(sessionID: id,
+                request: PermissionRequest(title: "Tool", summary: "Approve", affectedPath: ""), timestamp: start.addingTimeInterval(3))))
+        } else {
+            state.apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "Activity", phase: .running,
+                timestamp: start.addingTimeInterval(3), codexTurnID: kind == "identified-activity" ? "A" : nil,
+                startsNewTurn: kind == "unidentified-turn")))
+        }
+        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "Idle", phase: .completed,
+                                                             timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+        let before = try #require(state.session(id: id))
+        let boundary = AgentEvent.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "B started", phase: .running,
+            timestamp: start.addingTimeInterval(4), codexTurnID: "B", startsNewTurn: true, codexTurnStartedAt: start.addingTimeInterval(2)))
+        #expect(!state.accepts(boundary))
+        state.applyRejectedEvent(boundary)
+        let after = try #require(state.session(id: id))
+        let recovers = kind == "request" || kind == "unidentified-activity"
+        #expect(after.completionEvidence?.codexTurnID == (recovers ? "B" : before.completionEvidence?.codexTurnID))
+        #expect(after.completionEvidence?.activity == start.addingTimeInterval(3).timeIntervalSince1970)
+        #expect(after.phase == before.phase)
+        #expect(after.lastCompletionAt == before.lastCompletionAt)
+    }
+
+    @Test(arguments: [false, true])
+    func completionEvidencePreservesAttributionAndLegacyFreshness(knownActivity: Bool) throws {
+        var evidence = SessionCompletionEvidence(activity: Date(timeIntervalSince1970: 1), codexTurnID: "A")
+        evidence.activity = 3
+        if !knownActivity { evidence.codexTurnActivityAt = nil }
+        let decoded = try JSONDecoder().decode(SessionCompletionEvidence.self, from: JSONEncoder().encode(evidence))
+        #expect(decoded == evidence)
+        let legacy = try JSONDecoder().decode(SessionCompletionEvidence.self, from: Data(#"{"activity":3,"codexTurnID":"A"}"#.utf8))
+        #expect(legacy.codexTurnActivityAt == 3)
+    }
+
     @Test
     func replayedResolutionPreservesNewerPlaceholderDisplayTime() throws {
         let start = Date(timeIntervalSince1970: 10_000)

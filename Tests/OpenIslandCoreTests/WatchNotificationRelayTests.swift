@@ -8,6 +8,65 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [false, true], ["resolved", "restored", "newer-unidentified", "newer-identified", "older-boundary"])
+    func requestAndIdleBeforeFoldedBoundaryPreserveTurnOrdering(isQuestion: Bool, scenario: String) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let id = "request-and-idle"
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        var state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+                                                       phase: .running, summary: "A working", updatedAt: start)])
+        let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
+                                                                 timestamp: start.addingTimeInterval(1), codexTurnID: "A"))
+        state.apply(first)
+        relay.notifyEvent(first, session: state.session(id: id))
+        let requestID = UUID()
+        state.apply(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: id, prompt: QuestionPrompt(id: requestID, title: "Choose", options: ["Yes"]), timestamp: start.addingTimeInterval(3)))
+            : .permissionRequested(PermissionRequested(sessionID: id, request: PermissionRequest(id: requestID, title: "Approve", summary: "Tool", affectedPath: "/tmp"), timestamp: start.addingTimeInterval(3))))
+        state.apply(.actionableStateResolved(ActionableStateResolved(sessionID: id, summary: "Resolved",
+                                                                     timestamp: start.addingTimeInterval(3.5), resolvedRequestID: requestID)))
+        if scenario.hasPrefix("newer-") {
+            state.apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "C started", phase: .running,
+                                                                 timestamp: start.addingTimeInterval(4.5),
+                                                                 codexTurnID: scenario == "newer-identified" ? "C" : nil, startsNewTurn: true)))
+        }
+        for event in CodexAppServerStatusReducer.events(threadID: id, status: CodexThreadStatus(type: .idle, activeFlags: []),
+                                                       session: state.session(id: id), at: start.addingTimeInterval(5)) {
+            state.apply(event)
+        }
+        if scenario == "restored" {
+            let record = CodexTrackedSessionRecord(session: try #require(state.session(id: id)))
+            state = SessionState(sessions: [try JSONDecoder().decode(CodexTrackedSessionRecord.self, from: JSONEncoder().encode(record)).session])
+        }
+        let before = try #require(state.session(id: id))
+        let old = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start.addingTimeInterval(1), isCompleted: true, turnID: "A")
+        let next = CodexRolloutSnapshot(summary: "B done", phase: .completed, updatedAt: start.addingTimeInterval(4),
+                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(scenario == "older-boundary" ? 0.5 : 2))
+        for _ in 0..<2 {
+            for event in CodexRolloutReducer.events(from: old, to: next, sessionID: id, transcriptPath: "/tmp/request-and-idle") {
+                if state.accepts(event) { state.apply(event) }
+                else {
+                    state.applyRejectedEvent(event)
+                    if case let .sessionCompleted(payload) = event {
+                        relay.notifyLateCompletion(payload, session: state.session(id: id))
+                    }
+                }
+            }
+        }
+        let recovers = scenario == "resolved" || scenario == "restored"
+        let after = try #require(state.session(id: id))
+        #expect(after.completionEvidence?.codexTurnID == (recovers ? "B" : before.completionEvidence?.codexTurnID))
+        #expect(after.completionEvidence?.activity == before.completionEvidence?.activity)
+        #expect(after.phase == before.phase)
+        #expect(after.summary == before.summary)
+        #expect(after.updatedAt == before.updatedAt)
+        #expect(after.lastActivityAt == before.lastActivityAt)
+        #expect(after.lastCompletionAt == before.lastCompletionAt)
+        #expect(after.actionableRequestID == nil)
+        #expect(recorder.completionCount == (recovers ? 2 : 1))
+    }
+
     @Test(arguments: [0.5, 1.0, 2.0], ["live", "restored", "replay", "restored-replay"])
     func foldedTurnAfterUnidentifiedStatusUsesProductionHistory(boundaryOffset: Double, delivery: String) throws {
         let replay = delivery.contains("replay")

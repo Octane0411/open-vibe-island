@@ -120,9 +120,21 @@ an older boundary cannot assign its ID to newer unidentified activity.
 An identified completion also retains its own timestamp separately from later
 status receipt times. After reconnect, a folded rollout boundary may advance the
 turn identity without changing presentation when its original start is strictly
-newer than the previous turn's known activity, start, and completion evidence.
+newer than activity attributed to the previous turn, its start, and its completion.
+Permissions, questions, and other unidentified activity advance the overall
+activity clock without being assigned to the previous completed turn. The folded
+snapshot must reach at least that overall activity time before it can establish
+the next turn. This retains a later request's activity without allowing a snapshot
+that predates newer work to replace its identity. A new unidentified turn still
+requires the original boundary freshness check.
+Late activity and completion explicitly naming the current turn can strengthen
+that turn's ordering evidence without changing presentation or reducing overall
+activity. Later unidentified requests must not hide those known-turn facts.
 Older or equal boundaries and historical replays cannot use this exception.
-The completion evidence remains available after registry restoration.
+Snapshots and registries preserve attributed activity separately, including known
+absence. Legacy records conservatively treat their activity as attributed when
+they contain a turn ID. Rollout discovery retains observed start and completion
+times so this ordering also works for sessions first found on disk.
 
 When the previous Watch completion had no ID, a matching observed start still
 requires a completion newer than that delivery. A delayed receipt-timed start

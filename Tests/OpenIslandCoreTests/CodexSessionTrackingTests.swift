@@ -3,6 +3,37 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test
+    func discoveredCompletedTurnRetainsEvidenceForDelayedNextBoundary() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("rollout-evidence.jsonl")
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        let lines = [
+            sessionMetaLine(sessionID: "discovered-evidence", timestamp: "2026-11-02T01:00:00Z", cwd: "/tmp"),
+            rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "A"]),
+            rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "A", "last_agent_message": "A done"]),
+        ]
+        try lines.joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: start], ofItemAtPath: file.path)
+        let record = try #require(CodexRolloutDiscovery(rootURL: root).discoverRecentSessions(now: start).first)
+        #expect(record.session.completionEvidence?.codexTurnStartedAt == start.timeIntervalSince1970)
+        #expect(record.session.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
+        var state = SessionState(sessions: [record.session])
+        state.apply(.permissionRequested(PermissionRequested(sessionID: record.sessionID,
+            request: PermissionRequest(title: "Tool", summary: "Approve", affectedPath: ""), timestamp: start.addingTimeInterval(3))))
+        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: record.sessionID, summary: "Idle", phase: .completed,
+            timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+        let boundary = AgentEvent.activityUpdated(SessionActivityUpdated(sessionID: record.sessionID, summary: "B started", phase: .running,
+            timestamp: start.addingTimeInterval(4), codexTurnID: "B", startsNewTurn: true, codexTurnStartedAt: start.addingTimeInterval(2)))
+        #expect(!state.accepts(boundary))
+        state.applyRejectedEvent(boundary)
+        #expect(state.session(id: record.sessionID)?.completionEvidence?.codexTurnID == "B")
+        #expect(state.session(id: record.sessionID)?.completionEvidence?.activity == start.addingTimeInterval(3).timeIntervalSince1970)
+        #expect(state.session(id: record.sessionID)?.summary == "Idle")
+    }
+
     @Test(arguments: [false, true], [false, true])
     func completedTurnCanFollowAnotherTurnInOnePoll(splitPoll: Bool, interrupted: Bool) throws {
         let start = Date(timeIntervalSince1970: 1_793_581_200)

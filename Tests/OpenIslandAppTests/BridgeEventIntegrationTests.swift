@@ -6,8 +6,8 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
-    @Test
-    func foldedRolloutAfterReconnectNotifiesWithoutReplacingIdlePresentation() throws {
+    @Test(arguments: [false, true])
+    func foldedRolloutAfterReconnectNotifiesWithoutReplacingIdlePresentation(isQuestion: Bool) throws {
         let recorder = AppWatchEventRecorder()
         let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
         let start = Date.now.addingTimeInterval(-20)
@@ -16,6 +16,12 @@ struct BridgeEventIntegrationTests {
                                                          phase: .running, summary: "A working", updatedAt: start)])
         model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
                                                                    timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        let requestID = UUID()
+        model.applyTrackedEvent(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: id, prompt: QuestionPrompt(id: requestID, title: "Choose", options: ["Yes"]), timestamp: start.addingTimeInterval(3)))
+            : .permissionRequested(PermissionRequested(sessionID: id, request: PermissionRequest(id: requestID, title: "Approve", summary: "Tool", affectedPath: "/tmp"), timestamp: start.addingTimeInterval(3))))
+        model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(sessionID: id, summary: "Resolved",
+                                                                                timestamp: start.addingTimeInterval(3.5), resolvedRequestID: requestID)))
         for event in CodexAppServerStatusReducer.events(threadID: id, status: CodexThreadStatus(type: .idle, activeFlags: []),
                                                        session: model.state.session(id: id), at: start.addingTimeInterval(5)) {
             model.applyTrackedEvent(event)
@@ -29,6 +35,8 @@ struct BridgeEventIntegrationTests {
         for event in events { model.applyTrackedEvent(event, ingress: .rollout) }
         let after = try #require(model.state.session(id: id))
         #expect(after.completionEvidence?.codexTurnID == "B")
+        #expect(after.completionEvidence?.activity == start.addingTimeInterval(3).timeIntervalSince1970)
+        #expect(after.actionableRequestID == nil)
         #expect(after.phase == before.phase)
         #expect(after.summary == before.summary)
         #expect(after.updatedAt == before.updatedAt)
@@ -156,7 +164,11 @@ struct BridgeEventIntegrationTests {
         model.applyTrackedEvent(completion, ingress: .rollout)
         model.applyTrackedEvent(.replayed(completion))
         #expect(events.completionCount == 1)
-        #expect(model.state == before)
+        var expected = try #require(before.session(id: "status-order"))
+        if identifiedTurn {
+            expected.completionEvidence?.codexTurnCompletedAt = start.addingTimeInterval(2).timeIntervalSince1970
+        }
+        #expect(model.state == SessionState(sessions: [expected]))
     }
     @Test(arguments: ["activity", "actionable", "completion"], [false, true])
     func rejectedCleanupRetiresOnlyItsWatchRequest(kind: String, hasNewRequest: Bool) {
