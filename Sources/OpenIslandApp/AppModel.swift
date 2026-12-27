@@ -1582,6 +1582,12 @@ final class AppModel {
             state.apply(event)
             return
         }
+        if case .sessionContextRestored = event {
+            state.apply(event)
+            reconcileIslandSurfaceAfterStateChange()
+            synchronizeSelection()
+            return
+        }
 
         // Snapshot whether this session was already completed before applying
         // the event. Used to suppress duplicate/stale completion notifications
@@ -1629,6 +1635,7 @@ final class AppModel {
         if let relay = watchRelay {
             let eventSessionID: String? = {
                 switch event {
+                case let .sessionContextRestored(p): return p.session.id
                 case let .sessionStarted(p): return p.sessionID
                 case let .activityUpdated(p): return p.sessionID
                 case let .permissionRequested(p): return p.sessionID
@@ -1895,6 +1902,8 @@ final class AppModel {
 
     private func describe(_ event: AgentEvent) -> String {
         switch event {
+        case let .sessionContextRestored(payload):
+            return "Session context restored: \(payload.session.title)"
         case let .sessionStarted(payload):
             return "Session started: \(payload.title)"
         case let .activityUpdated(payload):

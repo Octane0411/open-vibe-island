@@ -1,5 +1,54 @@
 import Foundation
 
+/// Supplies missing observer context without announcing a new session.
+/// AgentSession's persistence codec omits runtime flags, so carry those flags
+/// explicitly for transport without changing persisted-session semantics.
+public struct SessionContextRestored: Equatable, Codable, Sendable {
+    public var session: AgentSession
+
+    public init(session: AgentSession) {
+        self.session = session
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case session
+        case isRemote
+        case isHookManaged
+        case isCodexAppSession
+        case isSessionEnded
+        case isProcessAlive
+        case processNotSeenCount
+        case lastHeartbeatAt
+        case heartbeatReconnectStartedAt
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        session = try values.decode(AgentSession.self, forKey: .session)
+        session.isRemote = try values.decode(Bool.self, forKey: .isRemote)
+        session.isHookManaged = try values.decode(Bool.self, forKey: .isHookManaged)
+        session.isCodexAppSession = try values.decode(Bool.self, forKey: .isCodexAppSession)
+        session.isSessionEnded = try values.decode(Bool.self, forKey: .isSessionEnded)
+        session.isProcessAlive = try values.decode(Bool.self, forKey: .isProcessAlive)
+        session.processNotSeenCount = try values.decode(Int.self, forKey: .processNotSeenCount)
+        session.lastHeartbeatAt = try values.decodeIfPresent(Date.self, forKey: .lastHeartbeatAt)
+        session.heartbeatReconnectStartedAt = try values.decodeIfPresent(Date.self, forKey: .heartbeatReconnectStartedAt)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(session, forKey: .session)
+        try values.encode(session.isRemote, forKey: .isRemote)
+        try values.encode(session.isHookManaged, forKey: .isHookManaged)
+        try values.encode(session.isCodexAppSession, forKey: .isCodexAppSession)
+        try values.encode(session.isSessionEnded, forKey: .isSessionEnded)
+        try values.encode(session.isProcessAlive, forKey: .isProcessAlive)
+        try values.encode(session.processNotSeenCount, forKey: .processNotSeenCount)
+        try values.encodeIfPresent(session.lastHeartbeatAt, forKey: .lastHeartbeatAt)
+        try values.encodeIfPresent(session.heartbeatReconnectStartedAt, forKey: .heartbeatReconnectStartedAt)
+    }
+}
+
 public struct SessionStarted: Equatable, Codable, Sendable {
     public var sessionID: String
     public var title: String
@@ -305,6 +354,7 @@ public struct ActionableStateResolved: Equatable, Codable, Sendable {
 }
 
 public enum AgentEvent: Equatable, Codable, Sendable {
+    case sessionContextRestored(SessionContextRestored)
     case sessionStarted(SessionStarted)
     case activityUpdated(SessionActivityUpdated)
     case permissionRequested(PermissionRequested)
@@ -323,6 +373,7 @@ public enum AgentEvent: Equatable, Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case type
+        case sessionContextRestored
         case sessionStarted
         case activityUpdated
         case permissionRequested
@@ -341,6 +392,7 @@ public enum AgentEvent: Equatable, Codable, Sendable {
     }
 
     private enum EventType: String, Codable {
+        case sessionContextRestored
         case sessionStarted
         case activityUpdated
         case permissionRequested
@@ -363,6 +415,8 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         let type = try container.decode(EventType.self, forKey: .type)
 
         switch type {
+        case .sessionContextRestored:
+            self = .sessionContextRestored(try container.decode(SessionContextRestored.self, forKey: .sessionContextRestored))
         case .sessionStarted:
             self = .sessionStarted(try container.decode(SessionStarted.self, forKey: .sessionStarted))
         case .activityUpdated:
@@ -416,6 +470,9 @@ public enum AgentEvent: Equatable, Codable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
 
         switch self {
+        case let .sessionContextRestored(payload):
+            try container.encode(EventType.sessionContextRestored, forKey: .type)
+            try container.encode(payload, forKey: .sessionContextRestored)
         case let .sessionStarted(payload):
             try container.encode(EventType.sessionStarted, forKey: .type)
             try container.encode(payload, forKey: .sessionStarted)

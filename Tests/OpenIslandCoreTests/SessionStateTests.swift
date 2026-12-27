@@ -5,6 +5,50 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+
+    @Test
+    func contextRestorationRoundTripsRuntimeStateAndPreservesExistingDecisions() throws {
+        let now = Date(timeIntervalSince1970: 5_000)
+        var baseline = AgentSession(
+            id: "restore-state", title: "Baseline", tool: .pi, origin: .live,
+            attachmentState: .detached, phase: .waitingForAnswer, summary: "Question",
+            updatedAt: now, firstSeenAt: now.addingTimeInterval(-100),
+            questionPrompt: QuestionPrompt(title: "Old question", options: ["Yes"])
+        )
+        baseline.isRemote = true
+        baseline.isHookManaged = true
+        baseline.isSessionEnded = true
+        baseline.isProcessAlive = false
+        baseline.processNotSeenCount = 5
+        baseline.lastHeartbeatAt = now.addingTimeInterval(-20)
+        baseline.heartbeatReconnectStartedAt = now.addingTimeInterval(-10)
+        let event = AgentEvent.sessionContextRestored(SessionContextRestored(session: baseline))
+        let encoded = try JSONEncoder().encode(event)
+        let decoded = try JSONDecoder().decode(AgentEvent.self, from: encoded)
+        #expect(decoded == event)
+        var absent = SessionState()
+        absent.apply(decoded)
+        #expect(absent.session(id: baseline.id) == baseline)
+
+        var existing = baseline
+        existing.title = "Newer title"
+        existing.questionPrompt = nil
+        existing.phase = .completed
+        existing.updatedAt = now.addingTimeInterval(100)
+        existing.processNotSeenCount = 8
+        var state = SessionState(sessions: [existing])
+        state.apply(decoded)
+        state.apply(decoded)
+        #expect(state.session(id: existing.id) == existing)
+
+        state.apply(.sessionStarted(SessionStarted(
+            sessionID: existing.id, title: "Real start", tool: .pi,
+            summary: "New run", timestamp: now.addingTimeInterval(200)
+        )))
+        #expect(state.session(id: existing.id)?.isSessionEnded == false)
+        #expect(state.session(id: existing.id)?.isProcessAlive == true)
+        #expect(state.session(id: existing.id)?.phase == .running)
+    }
     /// Completed Codex CLI sessions outside Codex.app should age out even while Codex.app is running.
     @Test
     func completedCodexCLISessionEndsEvenWhenCodexAppIsRunning() {

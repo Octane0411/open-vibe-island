@@ -362,6 +362,8 @@ final class ProcessMonitoringCoordinator {
 
     private func sessionID(for event: AgentEvent) -> String? {
         switch event {
+        case .sessionContextRestored:
+            nil
         case let .sessionStarted(payload):
             payload.sessionID
         case let .activityUpdated(payload):

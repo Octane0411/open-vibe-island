@@ -55,6 +55,34 @@ public struct SessionState: Equatable, Sendable {
 
     public mutating func apply(_ event: AgentEvent) {
         switch event {
+        case let .sessionContextRestored(payload):
+            let context = payload.session
+            guard var existing = sessionsByID[context.id] else {
+                upsert(context)
+                return
+            }
+            // Existing state owns lifecycle, requests and timestamps. Context
+            // may fill display fields, but must not resurrect resolved actions.
+            let previousTarget = existing.jumpTarget
+            if existing.jumpTarget == nil {
+                existing.jumpTarget = context.jumpTarget
+            } else if existing.jumpTarget?.terminalApp.caseInsensitiveCompare("Unknown") == .orderedSame,
+                      let target = context.jumpTarget,
+                      target.terminalApp.caseInsensitiveCompare("Unknown") != .orderedSame {
+                existing.jumpTarget = target
+            }
+            if existing.jumpTarget != previousTarget {
+                Self.refreshCodexAppClassification(for: &existing)
+            }
+            existing.codexMetadata = existing.codexMetadata ?? context.codexMetadata
+            existing.claudeMetadata = existing.claudeMetadata ?? context.claudeMetadata
+            existing.geminiMetadata = existing.geminiMetadata ?? context.geminiMetadata
+            existing.openCodeMetadata = existing.openCodeMetadata ?? context.openCodeMetadata
+            existing.cursorMetadata = existing.cursorMetadata ?? context.cursorMetadata
+            existing.piMetadata = existing.piMetadata ?? context.piMetadata
+            existing.hermesMetadata = existing.hermesMetadata ?? context.hermesMetadata
+            existing.antigravityMetadata = existing.antigravityMetadata ?? context.antigravityMetadata
+            upsert(existing)
         case let .sessionStarted(payload):
             let previous = sessionsByID[payload.sessionID]
             let previousAntigravity = previous?.antigravityMetadata

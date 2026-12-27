@@ -6,6 +6,31 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct AppModelSessionListTests {
+
+    @Test
+    func contextRestorationDoesNotMarkExistingSessionAlive() {
+        let model = AppModel()
+        var session = AgentSession(
+            id: "context-only", title: "Existing", tool: .hermes,
+            attachmentState: .detached, phase: .completed,
+            summary: "Ended", updatedAt: Date(timeIntervalSince1970: 5_000)
+        )
+        session.isSessionEnded = true
+        session.isProcessAlive = false
+        session.processNotSeenCount = 9
+        model.state = SessionState(sessions: [session])
+        let lastAction = model.lastActionMessage
+        var baseline = session
+        baseline.isSessionEnded = false
+        baseline.isProcessAlive = true
+        baseline.phase = .waitingForAnswer
+        baseline.questionPrompt = QuestionPrompt(title: "Stale", options: ["Yes"])
+        let event = AgentEvent.sessionContextRestored(SessionContextRestored(session: baseline))
+        model.applyTrackedEvent(event)
+        #expect(model.state.session(id: session.id) == session)
+        #expect(model.lastActionMessage == lastAction)
+        #expect(IslandSurface.notificationSurface(for: event) == nil)
+    }
     init() {
         [
             "appearance.island.v8.stateIndicator",

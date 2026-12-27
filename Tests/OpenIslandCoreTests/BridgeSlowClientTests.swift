@@ -26,6 +26,84 @@ import Testing
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
 
+    @Test(arguments: [false, true])
+    func replayDoesNotEraseExistingQuestionOrLiveness(existingReceiver: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let helper = BridgeCommandClient(socketURL: url)
+        _ = try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .onSessionStart, sessionID: "restore-question", cwd: "/tmp"
+        )))
+        let prompt = QuestionPrompt(title: "Keep this question", options: ["Yes"])
+        _ = try helper.send(.requestQuestion(sessionID: "restore-question", prompt: prompt))
+        let baseline = try #require(server.sessionStateSnapshotForTests().session(id: "restore-question"))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        _ = try helper.send(.processHermesHook(HermesHookPayload(
+            hookEventName: .preAPIRequest, sessionID: "restore-question", cwd: "/tmp",
+            extra: .object(["user_message": .string("Metadata update")])
+        )))
+        var existing = baseline
+        existing.isSessionEnded = true
+        existing.isProcessAlive = false
+        existing.processNotSeenCount = 7
+        existing.attachmentState = .detached
+        var recovered = existingReceiver ? SessionState(sessions: [existing]) : SessionState()
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope { recovered.apply(event) }
+        }
+        let result = try #require(recovered.session(id: baseline.id))
+        #expect(result.questionPrompt == prompt)
+        #expect(result.phase == .waitingForAnswer)
+        if existingReceiver {
+            #expect(result.isSessionEnded)
+            #expect(!result.isProcessAlive)
+            #expect(result.processNotSeenCount == 7)
+            #expect(result.attachmentState == .detached)
+        }
+    }
+
+    @Test
+    func orphanEventDoesNotSuppressLaterPermissionContext() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        _ = try BridgeCommandClient(socketURL: url).send(.resolvePermission(
+            sessionID: "late-context", resolution: .allowOnce()
+        ))
+        var snapshot = SessionState()
+        snapshot.apply(.sessionStarted(SessionStarted(
+            sessionID: "late-context", title: "Discovered", tool: .codex,
+            summary: "Discovered", timestamp: .now
+        )))
+        server.updateStateSnapshot(snapshot)
+        let helper = try connectRawClient(to: url)
+        defer { close(helper) }
+        try writeAll(BridgeCodec.encodeLine(.command(.processCodexHook(CodexHookPayload(
+            cwd: "/tmp", hookEventName: .permissionRequest, model: "test",
+            permissionMode: .default, sessionID: "late-context", transcriptPath: nil
+        )))), to: helper)
+        let deadline = Date().addingTimeInterval(3)
+        while server.sessionStateSnapshotForTests().session(id: "late-context")?.permissionRequest == nil,
+              Date() < deadline { usleep(1_000) }
+        let expected = try #require(server.sessionStateSnapshotForTests().session(id: "late-context")?.permissionRequest)
+        server.updateStateSnapshot(SessionState())
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        var recovered = SessionState()
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope { recovered.apply(event) }
+        }
+        #expect(recovered.session(id: "late-context")?.permissionRequest == expected)
+    }
+
     @Test(arguments: [200_000, 9 * 1_024 * 1_024])
     func observerOutputPreservesPartialFramesOrDisconnectsOnOverflow(size: Int) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
@@ -526,6 +604,13 @@ struct BridgeSlowClientTests {
                 answers: ["Which environment?": "Staging"]
             ))
             : .resolvePermission(sessionID: sessionID, resolution: .allowOnce())
+        let baselineObserver = try connectRawClient(to: socketURL)
+        defer { close(baselineObserver) }
+        _ = try readThroughEnvelope(from: baselineObserver) {
+            if case .hello = $0 { return true }
+            return false
+        }
+        server.updateStateSnapshot(SessionState(sessions: [expected]))
         #expect(try BridgeCommandClient(socketURL: socketURL).send(resolution, timeout: 5) == .acknowledged)
         let reply = try readThroughResponse(from: helper)
         #expect(reply.count == 2)
@@ -546,6 +631,15 @@ struct BridgeSlowClientTests {
 
         // A reconnect after resolution must not resurrect the old card, even
         // if the app has not yet pushed its updated session snapshot.
+        try writeAll(registration, to: baselineObserver)
+        var baselineRecovery = SessionState()
+        for envelope in try readThroughResponse(from: baselineObserver) {
+            if case let .event(event) = envelope { baselineRecovery.apply(event) }
+        }
+        let resolved = try #require(baselineRecovery.session(id: sessionID))
+        #expect(resolved.phase == .running)
+        #expect(resolved.permissionRequest == nil)
+        #expect(resolved.questionPrompt == nil)
         try writeAll(registration, to: resolvedObserver)
         let resolvedReplay = try readThroughResponse(from: resolvedObserver)
         #expect(!resolvedReplay.contains { envelope in

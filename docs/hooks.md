@@ -30,6 +30,16 @@ requests never replace those actions. Retained context preserves populated
 metadata and resolved jump targets; snapshots fill missing context and supply
 discovery-repaired targets without replacing retained fields with nil.
 
+Observer catch-up uses `sessionContextRestored` to supply missing context. It is
+not a lifecycle start: existing sessions keep their requests, phase, timestamps,
+attachment and liveness decisions. Absent sessions receive the retained baseline,
+including runtime flags carried explicitly by the transport payload. Restoration
+does not trigger process-alive marking, start notifications or Watch events.
+Only real session starts or supplied restoration context count as initialized;
+an event without a baseline cannot suppress a later baseline or pending fallback.
+The app and its in-process bridge share this event schema. Command helpers keep
+their existing request/response protocol.
+
 Connections retain events between acceptance and their first command. Observer
 registration delivers this backlog in order before its acknowledgement; command
 helpers discard it without receiving broadcasts. Blocking requests are recovered

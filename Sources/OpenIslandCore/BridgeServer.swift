@@ -8,6 +8,11 @@ public final class BridgeServer: @unchecked Sendable {
         var isBlocking = false
     }
 
+    private struct RegistrationBaseline {
+        let session: AgentSession
+        let eventIndex: Int
+    }
+
     private struct OutputFrame {
         let data: Data
         let deadline: DispatchTime
@@ -24,7 +29,8 @@ public final class BridgeServer: @unchecked Sendable {
         var awaitingRegistration = true
         var registrationEvents: [RegistrationEvent] = []
         var registrationBytes = 0
-        var registrationBaselines: [String: AgentSession] = [:]
+        var registrationBaselines: [String: RegistrationBaseline] = [:]
+        var blockingRequestIDs = Set<UUID>()
         var output: [OutputFrame] = []
         var outputBytes = 0
         var writeSource: DispatchSourceWrite?
@@ -305,6 +311,7 @@ public final class BridgeServer: @unchecked Sendable {
         )
         readSource.resume()
 
+        markBlockingRegistrationEvents()
         send(.hello(BridgeHello()), to: clientID)
     }
 
@@ -371,6 +378,7 @@ public final class BridgeServer: @unchecked Sendable {
             clients[clientID]?.registrationEvents.removeAll()
             clients[clientID]?.registrationBytes = 0
             clients[clientID]?.registrationBaselines.removeAll()
+            clients[clientID]?.blockingRequestIDs.removeAll()
         }
         switch command {
         case let .registerClient(role):
@@ -381,14 +389,18 @@ public final class BridgeServer: @unchecked Sendable {
             let needsCatchUp = client.role != .observer && role == .observer
             let backlog = client.registrationEvents
             let baselines = client.registrationBaselines
+            let blockingRequestIDs = client.blockingRequestIDs
             client.awaitingRegistration = false
             client.registrationEvents.removeAll()
             client.registrationBytes = 0
             client.registrationBaselines.removeAll()
+            client.blockingRequestIDs.removeAll()
             client.role = role
             clients[clientID] = client
             if needsCatchUp {
-                let restored = replayRegistrationEvents(backlog, baselines: baselines, to: clientID)
+                let restored = replayRegistrationEvents(
+                    backlog, baselines: baselines, blockingRequestIDs: blockingRequestIDs, to: clientID
+                )
                 replayPendingInteractions(to: clientID, restored: restored)
             }
             send(.response(.acknowledged), to: clientID)
@@ -4003,6 +4015,7 @@ public final class BridgeServer: @unchecked Sendable {
 
     private func registrationSessionID(_ event: AgentEvent) -> String {
         switch event {
+        case let .sessionContextRestored(payload): return payload.session.id
         case let .sessionStarted(payload): return payload.sessionID
         case let .activityUpdated(payload): return payload.sessionID
         case let .permissionRequested(payload): return payload.sessionID
@@ -4025,8 +4038,16 @@ public final class BridgeServer: @unchecked Sendable {
     // even after resolution, so an old blocking card cannot be resurrected.
     private func markBlockingRegistrationEvents() {
         let pending = pendingReplaySessions
+        let requestIDs = Set(pending.flatMap { [$0.permissionRequest?.id, $0.questionPrompt?.id].compactMap { $0 } })
         for id in Array(clients.keys) {
             guard var client = clients[id], client.awaitingRegistration else { continue }
+            let newIDs = requestIDs.subtracting(client.blockingRequestIDs)
+            guard newIDs.count * 16 <= 8 * 1_024 * 1_024 - client.registrationBytes else {
+                removeClient(id)
+                continue
+            }
+            client.registrationBytes += newIDs.count * 16
+            client.blockingRequestIDs.formUnion(newIDs)
             for index in client.registrationEvents.indices {
                 let event = client.registrationEvents[index].event
                 let matches = pending.contains { session in
@@ -4087,6 +4108,7 @@ public final class BridgeServer: @unchecked Sendable {
         guard let current = localState.session(id: retained.id) else { return retained }
         var session = retained
         session.jumpTarget = replayTarget(retained.jumpTarget, snapshot: current.jumpTarget)
+        SessionState.refreshCodexAppClassification(for: &session)
         session.codexMetadata = retained.codexMetadata ?? current.codexMetadata
         session.claudeMetadata = retained.claudeMetadata ?? current.claudeMetadata
         session.geminiMetadata = retained.geminiMetadata ?? current.geminiMetadata
@@ -4099,17 +4121,28 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func replayRegistrationEvents(
-        _ backlog: [RegistrationEvent], baselines: [String: AgentSession], to clientID: UUID
+        _ backlog: [RegistrationEvent], baselines: [String: RegistrationBaseline],
+        blockingRequestIDs: Set<UUID>, to clientID: UUID
     ) -> Set<String> {
         var initialized = Set<String>()
-        for entry in backlog {
+        for (eventIndex, entry) in backlog.enumerated() {
             guard !entry.isBlocking else { continue }
             let id = registrationSessionID(entry.event)
             var event = entry.event
-            if initialized.insert(id).inserted,
-               let baseline = baselines[id] {
+            if !initialized.contains(id),
+               let baseline = baselines[id], eventIndex >= baseline.eventIndex {
                 if case .sessionStarted = event {} else {
-                    send(.event(.sessionStarted(replayStart(replayContext(baseline)))), to: clientID)
+                    var context = replayContext(baseline.session)
+                    if let request = context.permissionRequest, blockingRequestIDs.contains(request.id) {
+                        context.permissionRequest = nil
+                        if context.phase == .waitingForApproval { context.phase = .running }
+                    }
+                    if let prompt = context.questionPrompt, blockingRequestIDs.contains(prompt.id) {
+                        context.questionPrompt = nil
+                        if context.phase == .waitingForAnswer { context.phase = .running }
+                    }
+                    send(.event(.sessionContextRestored(SessionContextRestored(session: context))), to: clientID)
+                    initialized.insert(id)
                 }
             }
             let snapshotTarget = localState.session(id: id)?.jumpTarget
@@ -4121,6 +4154,7 @@ public final class BridgeServer: @unchecked Sendable {
                     payload = replayStart(replayContext(retained))
                 }
                 event = .sessionStarted(payload)
+                initialized.insert(id)
             case var .jumpTargetUpdated(payload):
                 payload.jumpTarget = replayTarget(payload.jumpTarget, snapshot: snapshotTarget) ?? payload.jumpTarget
                 event = .jumpTargetUpdated(payload)
@@ -4142,7 +4176,7 @@ public final class BridgeServer: @unchecked Sendable {
             if session.permissionRequest != nil { session.phase = .waitingForApproval }
             else if session.questionPrompt != nil { session.phase = .waitingForAnswer }
             if !restored.contains(session.id) {
-                send(.event(.sessionStarted(replayStart(session))), to: clientID)
+                send(.event(.sessionContextRestored(SessionContextRestored(session: session))), to: clientID)
             }
 
             if let request = session.permissionRequest {
@@ -4240,16 +4274,25 @@ public final class BridgeServer: @unchecked Sendable {
                 guard let client = clients[id], client.awaitingRegistration else { continue }
                 let sessionID = registrationSessionID(event)
                 let needsBaseline = client.registrationBaselines[sessionID] == nil
-                    && !client.registrationEvents.contains { registrationSessionID($0.event) == sessionID }
+                    && !client.registrationEvents.contains {
+                        if case let .sessionStarted(payload) = $0.event { return payload.sessionID == sessionID }
+                        return false
+                    }
                 let savedBaseline = needsBaseline ? baseline : nil
-                let baselineBytes = savedBaseline.flatMap { try? JSONEncoder().encode($0).count } ?? 0
+                let baselineBytes = savedBaseline.flatMap {
+                    try? JSONEncoder().encode(SessionContextRestored(session: $0)).count
+                } ?? 0
                 guard data.count + baselineBytes <= 8 * 1_024 * 1_024 - client.registrationBytes else {
                     removeClient(id)
                     continue
                 }
                 clients[id]?.registrationEvents.append(RegistrationEvent(event: event))
                 clients[id]?.registrationBytes += data.count + baselineBytes
-                if let savedBaseline { clients[id]?.registrationBaselines[sessionID] = savedBaseline }
+                if let savedBaseline {
+                    clients[id]?.registrationBaselines[sessionID] = RegistrationBaseline(
+                        session: savedBaseline, eventIndex: client.registrationEvents.count
+                    )
+                }
             }
         }
         let clientIDs = clients.values
