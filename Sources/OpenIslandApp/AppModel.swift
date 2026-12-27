@@ -1627,6 +1627,17 @@ final class AppModel {
         ingress: TrackedEventIngress = .bridge
     ) {
         guard state.accepts(event) else {
+            if state.applyRejectedEvent(event) {
+                reconcileIslandSurfaceAfterStateChange()
+                synchronizeSelection()
+                refreshOverlayPlacementIfVisible()
+                discovery.scheduleCodexSessionPersistence()
+                discovery.scheduleClaudeSessionPersistence()
+                discovery.scheduleOpenCodeSessionPersistence()
+                discovery.scheduleCursorSessionPersistence()
+                discovery.schedulePiSessionPersistence()
+                discovery.scheduleAntigravitySessionPersistence()
+            }
             switch event.originalEvent {
             case let .activityUpdated(payload):
                 if let requestID = payload.resolvedRequestID {

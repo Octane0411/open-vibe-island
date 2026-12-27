@@ -587,7 +587,9 @@ public final class BridgeServer: @unchecked Sendable {
                         sessionID: payload.sessionID,
                         summary: "Prompt: \(prompt)",
                         phase: .running,
-                        timestamp: .now
+                        timestamp: .now,
+                        codexTurnID: payload.turnID,
+                        startsNewTurn: true
                     )
                 )
             )
@@ -665,7 +667,8 @@ public final class BridgeServer: @unchecked Sendable {
                         sessionID: payload.sessionID,
                         summary: summary,
                         phase: .running,
-                        timestamp: .now
+                        timestamp: .now,
+                        codexTurnID: payload.turnID
                     )
                 )
             )
@@ -682,7 +685,8 @@ public final class BridgeServer: @unchecked Sendable {
                     SessionCompleted(
                         sessionID: payload.sessionID,
                         summary: summary,
-                        timestamp: .now
+                        timestamp: .now,
+                        codexTurnID: payload.turnID
                     )
                 )
             )

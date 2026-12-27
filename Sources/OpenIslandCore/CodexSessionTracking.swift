@@ -672,7 +672,7 @@ public final class CodexRolloutDiscovery: @unchecked Sendable {
             )
             : nil
 
-        return CodexTrackedSessionRecord(
+        var record = CodexTrackedSessionRecord(
             sessionID: sessionMeta.sessionID,
             title: sessionMeta.sessionTitle,
             origin: .live,
@@ -683,6 +683,12 @@ public final class CodexRolloutDiscovery: @unchecked Sendable {
             jumpTarget: jumpTarget,
             codexMetadata: metadata
         )
+        if let turnID = snapshot.turnID {
+            var session = record.session
+            session.completionEvidence = SessionCompletionEvidence(activity: session.lastActivityAt, codexTurnID: turnID)
+            record.lifecycleClock = SessionLifecycleClock(session: session)
+        }
+        return record
     }
 
     private static let streamingChunkSize = 64 * 1_024
@@ -736,6 +742,7 @@ public struct CodexRolloutWatchTarget: Equatable, Sendable {
 }
 
 public struct CodexRolloutSnapshot: Equatable, Sendable {
+    public var turnID: String?
     public var summary: String?
     public var phase: SessionPhase
     public var updatedAt: Date?
@@ -757,7 +764,8 @@ public struct CodexRolloutSnapshot: Equatable, Sendable {
         currentTool: String? = nil,
         currentCommandPreview: String? = nil,
         isCompleted: Bool = false,
-        isInterrupted: Bool = false
+        isInterrupted: Bool = false,
+        turnID: String? = nil
     ) {
         self.summary = summary
         self.phase = phase
@@ -769,6 +777,7 @@ public struct CodexRolloutSnapshot: Equatable, Sendable {
         self.currentCommandPreview = currentCommandPreview
         self.isCompleted = isCompleted
         self.isInterrupted = isInterrupted
+        self.turnID = turnID
     }
 
     public var metadata: CodexSessionMetadata {
@@ -854,26 +863,29 @@ public enum CodexRolloutReducer {
         let newSummary = newSnapshot.summary ?? oldSummary ?? "Codex updated the current turn."
 
         if newSnapshot.isCompleted {
-            if !oldCompleted || oldSummary != newSummary || oldInterrupted != newSnapshot.isInterrupted {
+            if !oldCompleted || oldSummary != newSummary || oldInterrupted != newSnapshot.isInterrupted || oldSnapshot?.turnID != newSnapshot.turnID {
                 events.append(
                     .sessionCompleted(
                         SessionCompleted(
                             sessionID: sessionID,
                             summary: newSummary,
                             timestamp: timestamp,
-                            isInterrupt: newSnapshot.isInterrupted
+                            isInterrupt: newSnapshot.isInterrupted,
+                            codexTurnID: newSnapshot.turnID
                         )
                     )
                 )
             }
-        } else if oldSummary != newSummary || oldPhase != newSnapshot.phase {
+        } else if oldSummary != newSummary || oldPhase != newSnapshot.phase || oldSnapshot?.turnID != newSnapshot.turnID {
             events.append(
                 .activityUpdated(
                     SessionActivityUpdated(
                         sessionID: sessionID,
                         summary: newSummary,
                         phase: newSnapshot.phase,
-                        timestamp: timestamp
+                        timestamp: timestamp,
+                        codexTurnID: newSnapshot.turnID,
+                        startsNewTurn: oldCompleted || (newSnapshot.turnID != nil && oldSnapshot?.turnID != newSnapshot.turnID)
                     )
                 )
             )
@@ -889,6 +901,7 @@ public enum CodexRolloutReducer {
     ) {
         switch payload["type"] as? String {
         case "task_started", "turn_started":
+            snapshot.turnID = payload["turn_id"] as? String
             snapshot.phase = .running
             snapshot.isCompleted = false
             snapshot.isInterrupted = false
@@ -908,6 +921,7 @@ public enum CodexRolloutReducer {
             applyAssistantMessage(message, timestamp: timestamp, to: &snapshot)
             return
         case "task_complete", "turn_complete":
+            snapshot.turnID = payload["turn_id"] as? String ?? snapshot.turnID
             snapshot.currentTool = nil
             snapshot.currentCommandPreview = nil
             snapshot.phase = .completed
@@ -921,6 +935,7 @@ public enum CodexRolloutReducer {
                 snapshot.summary = snapshot.summary ?? "Codex completed the turn."
             }
         case "turn_aborted":
+            snapshot.turnID = payload["turn_id"] as? String ?? snapshot.turnID
             snapshot.currentTool = nil
             snapshot.currentCommandPreview = nil
             snapshot.phase = .completed
@@ -1226,6 +1241,7 @@ public enum CodexRolloutReducer {
         timestamp: Date?,
         to snapshot: inout CodexRolloutSnapshot
     ) {
+        if snapshot.isCompleted { snapshot.turnID = nil }
         snapshot.initialUserPrompt = snapshot.initialUserPrompt ?? message
         snapshot.lastUserPrompt = message
         snapshot.currentTool = nil

@@ -6,6 +6,41 @@ import Testing
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
 
+    @Test(arguments: [false, true], [SessionPhase.running, .completed])
+    func staleCleanupRetiresMatchingControlsWithoutApplyingItsLifecycle(isQuestion: Bool, latestPhase: SessionPhase) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        for kind in ["activity", "completion", "disconnect"] {
+            var state = SessionState(sessions: [AgentSession(
+                id: "late-request", title: "Codex", tool: .codex, phase: latestPhase,
+                summary: "Newer lifecycle", updatedAt: start.addingTimeInterval(12)
+            )])
+            let id = UUID()
+            let request: AgentEvent = isQuestion
+                ? .questionAsked(QuestionAsked(sessionID: "late-request", prompt: QuestionPrompt(id: id, title: "Question", options: ["Yes"]), timestamp: start.addingTimeInterval(10)))
+                : .permissionRequested(PermissionRequested(sessionID: "late-request", request: PermissionRequest(id: id, title: "Approve", summary: "Tool", affectedPath: "/tmp"), timestamp: start.addingTimeInterval(10)))
+            state.apply(request)
+            let pending = try #require(state.session(id: "late-request"))
+            let cleanup: AgentEvent
+            switch kind {
+            case "activity": cleanup = .activityUpdated(SessionActivityUpdated(sessionID: pending.id, summary: "Stale cleanup", phase: .running, timestamp: start.addingTimeInterval(11), resolvedRequestID: id))
+            case "completion": cleanup = .sessionCompleted(SessionCompleted(sessionID: pending.id, summary: "Stale cleanup", timestamp: start.addingTimeInterval(11), resolvedRequestID: id))
+            default: cleanup = .actionableStateResolved(ActionableStateResolved(sessionID: pending.id, summary: "Stale cleanup", timestamp: start.addingTimeInterval(11), resolvedRequestID: id))
+            }
+            #expect(!state.accepts(cleanup))
+            state.apply(cleanup)
+            let retired = try #require(state.session(id: pending.id))
+            #expect(retired.actionableRequestID == nil)
+            #expect(retired.actionableRequestAt == nil)
+            #expect(retired.phase == latestPhase)
+            #expect(retired.summary == pending.summary)
+            #expect(retired.updatedAt == pending.updatedAt)
+            #expect(retired.lastActivityAt == pending.lastActivityAt)
+            #expect(retired.lastCompletionAt == pending.lastCompletionAt)
+            state.apply(.replayed(cleanup))
+            #expect(state.session(id: pending.id) == retired)
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func resolutionMatchesOnlyItsOwnRequest(isQuestion: Bool, denied: Bool) throws {
         let now = Date(timeIntervalSince1970: 10_000)

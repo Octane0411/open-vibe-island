@@ -90,6 +90,11 @@ activity clocks, which context restoration can advance. Pending hook context
 supplies the resolution baseline when an app snapshot is missing or predates
 the pending action. The server does not emit an uncorrelated cleanup event when
 it cannot identify an action to clear.
+An exact-ID resolution also retires matching island controls when its lifecycle
+transition is stale. The waiting presentation falls back to the phase established
+by the newest stored activity/completion clocks. The stale event cannot replace
+the summary, display time, lifecycle clocks, or an unrelated request. App surfaces
+and persistence reconcile this cleanup without treating it as fresh activity.
 
 Approving or denying permission and answering a question keep the request until
 the bridge emits its resolution. This preserves request identity in app snapshots,
@@ -140,6 +145,27 @@ Accepted resolution events also retire the corresponding Watch requests.
 When lifecycle freshness rejects a correlated resolution, the relay still retires
 that exact request UUID. Other pending Watch requests and newer app state remain
 intact. Duplicate cleanup does not emit another resolution.
+
+Codex status observations retain their receipt timestamps for presentation, but
+completion delivery uses separate production-time evidence. Active/idle status
+does not advance that evidence. Explicit turn-start and turn-completed signals
+retain the Codex turn ID, which is also carried by hook and rollout events.
+A matching late completion may notify once without replacing newer local state;
+a different known turn is rejected. When no turn ID is available, the relay needs
+a production-time activity anchor and rejects completions older than it. A newly
+identified turn starts without such an anchor rather than borrowing one from the
+previous turn. Session snapshots and registries preserve this distinction.
+
+```mermaid
+flowchart LR
+    Status[Codex status receipt] --> Display[Lifecycle presentation]
+    Start[Identified turn boundary] --> Evidence[Completion evidence]
+    Produced[Hook and rollout activity] --> Evidence
+    Completion[Late completion] --> Match{Current turn or production anchor?}
+    Evidence --> Match
+    Match -->|matches| Once[Deduplicate Watch delivery]
+    Match -->|older or unknown| Ignore[Keep current state]
+```
 
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 

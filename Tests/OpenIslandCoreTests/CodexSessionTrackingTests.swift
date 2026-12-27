@@ -4,6 +4,34 @@ import Testing
 
 struct CodexSessionTrackingTests {
     @Test
+    func rolloutCarriesTurnIdentityAndEmitsIdenticalSuccessiveResults() throws {
+        var snapshot = CodexRolloutSnapshot()
+        var previous: CodexRolloutSnapshot?
+        for id in ["A", "B"] {
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: [
+                "type": "task_started", "turn_id": id
+            ]), to: &snapshot)
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg", payload: [
+                "type": "user_message", "message": "Do it"
+            ]), to: &snapshot)
+            let activity = try #require(CodexRolloutReducer.events(from: nil, to: snapshot, sessionID: "turns", transcriptPath: "/tmp/rollout").last)
+            guard case let .activityUpdated(payload) = activity else { Issue.record("Expected activity"); return }
+            #expect(payload.codexTurnID == id)
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg", payload: [
+                "type": "task_complete", "turn_id": id, "last_agent_message": "Done"
+            ]), to: &snapshot)
+            let event = try #require(CodexRolloutReducer.events(from: previous, to: snapshot, sessionID: "turns", transcriptPath: "/tmp/rollout").last)
+            guard case let .sessionCompleted(completion) = event else { Issue.record("Expected completion for each turn"); return }
+            #expect(completion.codexTurnID == id)
+            #expect(try JSONDecoder().decode(AgentEvent.self, from: JSONEncoder().encode(event)) == event)
+            previous = snapshot
+        }
+        CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg", payload: [
+            "type": "user_message", "message": "Legacy next prompt"
+        ]), to: &snapshot)
+        #expect(snapshot.turnID == nil)
+    }
+    @Test
     func desktopContextDoesNotReplaceRealPromptsAndQuestionRepliesRemainReadable() {
         let context = #"<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>"#
         let reply = #"<send_user_message_question_reply>[{"questionItemId":"private-id","question":"Which view?","answer":"Board view"}]</send_user_message_question_reply>"#

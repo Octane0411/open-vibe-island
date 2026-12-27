@@ -397,18 +397,32 @@ public enum PermissionResolution: Equatable, Codable, Sendable {
 
 /// Registry records use ISO display dates. Keep lifecycle ordering independent
 /// of that format, including the difference between missing and known clocks.
+public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
+    /// Epoch seconds preserve precision in registries using ISO display dates.
+    public var activity: TimeInterval?
+    public var codexTurnID: String?
+
+    public init(activity: Date?, codexTurnID: String? = nil) {
+        self.activity = activity?.timeIntervalSince1970
+        self.codexTurnID = codexTurnID
+    }
+}
+
 public struct SessionLifecycleClock: Equatable, Codable, Sendable {
     public var activity: TimeInterval?
     public var completion: TimeInterval?
+    public var completionEvidence: SessionCompletionEvidence?
 
     public init(session: AgentSession) {
         activity = session.lastActivityAt?.timeIntervalSince1970
         completion = session.lastCompletionAt?.timeIntervalSince1970
+        completionEvidence = session.completionEvidence
     }
 
     public func restore(into session: inout AgentSession) {
         session.lastActivityAt = activity.map { Date(timeIntervalSince1970: $0) }
         session.lastCompletionAt = completion.map { Date(timeIntervalSince1970: $0) }
+        session.completionEvidence = completionEvidence
     }
 }
 
@@ -424,6 +438,9 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     /// Lifecycle clocks are separate from display metadata and liveness updates.
     public var lastActivityAt: Date?
     public var lastCompletionAt: Date?
+    /// Present once receipt-timed status has been observed. A nil activity in
+    /// this evidence means the current turn has no known production-time anchor.
+    public var completionEvidence: SessionCompletionEvidence?
     /// The current action's issue time does not move when context is restored.
     public var actionableRequestAt: Date?
     /// First time this session appeared in local state. Written once and
@@ -536,6 +553,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         case updatedAt
         case lastActivityAt
         case lastCompletionAt
+        case completionEvidence
         case actionableRequestAt
         case firstSeenAt
         case permissionRequest
@@ -567,6 +585,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         lastCompletionAt = container.contains(.lastCompletionAt)
             ? try container.decodeIfPresent(TimeInterval.self, forKey: .lastCompletionAt).map { Date(timeIntervalSince1970: $0) }
             : (phase == .completed ? updatedAt : nil)
+        completionEvidence = try container.decodeIfPresent(SessionCompletionEvidence.self, forKey: .completionEvidence)
         firstSeenAt = try container.decodeIfPresent(Date.self, forKey: .firstSeenAt) ?? updatedAt
         permissionRequest = try container.decodeIfPresent(PermissionRequest.self, forKey: .permissionRequest)
         questionPrompt = try container.decodeIfPresent(QuestionPrompt.self, forKey: .questionPrompt)
@@ -600,6 +619,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         // the legacy display-date fallback when decoding older snapshots.
         try container.encode(lastActivityAt?.timeIntervalSince1970, forKey: .lastActivityAt)
         try container.encode(lastCompletionAt?.timeIntervalSince1970, forKey: .lastCompletionAt)
+        try container.encodeIfPresent(completionEvidence, forKey: .completionEvidence)
         try container.encodeIfPresent(actionableRequestAt?.timeIntervalSince1970, forKey: .actionableRequestAt)
         try container.encode(firstSeenAt, forKey: .firstSeenAt)
         try container.encodeIfPresent(permissionRequest, forKey: .permissionRequest)

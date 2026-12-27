@@ -116,6 +116,10 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
     /// Set only when this event finishes a specific permission or question.
     public var resolvedRequestID: UUID?
     public var resolvedRequestIssuedAt: Date?
+    /// Status receipt time orders presentation but is not production-time activity.
+    public var isStatusObservation: Bool?
+    public var codexTurnID: String?
+    public var startsNewTurn: Bool?
 
     public init(
         sessionID: String,
@@ -124,7 +128,10 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
         timestamp: Date,
         antigravityMetadata: AntigravitySessionMetadata? = nil,
         resolvedRequestID: UUID? = nil,
-        resolvedRequestIssuedAt: Date? = nil
+        resolvedRequestIssuedAt: Date? = nil,
+        isStatusObservation: Bool? = nil,
+        codexTurnID: String? = nil,
+        startsNewTurn: Bool? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -133,6 +140,9 @@ public struct SessionActivityUpdated: Equatable, Codable, Sendable {
         self.antigravityMetadata = antigravityMetadata
         self.resolvedRequestID = resolvedRequestID
         self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
+        self.isStatusObservation = isStatusObservation
+        self.codexTurnID = codexTurnID
+        self.startsNewTurn = startsNewTurn
     }
 }
 
@@ -181,6 +191,7 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
     public var antigravityMetadata: AntigravitySessionMetadata?
     public var resolvedRequestID: UUID?
     public var resolvedRequestIssuedAt: Date?
+    public var codexTurnID: String?
 
     public init(
         sessionID: String,
@@ -190,7 +201,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         isSessionEnd: Bool? = nil,
         antigravityMetadata: AntigravitySessionMetadata? = nil,
         resolvedRequestID: UUID? = nil,
-        resolvedRequestIssuedAt: Date? = nil
+        resolvedRequestIssuedAt: Date? = nil,
+        codexTurnID: String? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -200,6 +212,7 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         self.antigravityMetadata = antigravityMetadata
         self.resolvedRequestID = resolvedRequestID
         self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
+        self.codexTurnID = codexTurnID
     }
 }
 
