@@ -418,6 +418,18 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
         self.codexTurnActivityAt = codexTurnID == nil ? nil : self.activity
     }
 
+    /// Partial snapshots of the same identified turn must not erase observed
+    /// boundaries or move production clocks backwards. Different turns replace.
+    public func preservingKnownEvidence(from previous: SessionCompletionEvidence?) -> Self {
+        guard let previous, let codexTurnID, codexTurnID == previous.codexTurnID else { return self }
+        var merged = self
+        merged.activity = [activity, previous.activity].compactMap { $0 }.max()
+        merged.codexTurnStartedAt = [codexTurnStartedAt, previous.codexTurnStartedAt].compactMap { $0 }.min()
+        merged.codexTurnCompletedAt = [codexTurnCompletedAt, previous.codexTurnCompletedAt].compactMap { $0 }.max()
+        merged.codexTurnActivityAt = [codexTurnActivityAt, previous.codexTurnActivityAt].compactMap { $0 }.max()
+        return merged
+    }
+
     private enum CodingKeys: String, CodingKey {
         case activity, codexTurnID, codexTurnStartedAt, codexTurnCompletedAt, codexTurnActivityAt
     }

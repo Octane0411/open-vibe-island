@@ -7,6 +7,25 @@ import OpenIslandCore
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
+    func discoveryRetainsStartOnlyForTheSameTurn(sameTurn: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var current = AgentSession(id: "discovery-turn", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)
+        current.completionEvidence = SessionCompletionEvidence(activity: start, codexTurnID: "A", codexTurnStartedAt: start)
+        var discovered = AgentSession(id: current.id, title: "Codex", tool: .codex,
+            phase: .completed, summary: "Done", updatedAt: start.addingTimeInterval(2))
+        discovered.completionEvidence = SessionCompletionEvidence(activity: start.addingTimeInterval(1),
+            codexTurnID: sameTurn ? "A" : "B", codexTurnCompletedAt: discovered.updatedAt)
+        let coordinator = SessionDiscoveryCoordinator()
+        let state = SessionState(sessions: [current])
+        coordinator.stateAccessor = { state }
+        let merged = try #require(coordinator.mergeDiscoveredSessions([discovered]).first)
+        #expect(merged.completionEvidence?.codexTurnStartedAt == (sameTurn ? start.timeIntervalSince1970 : nil))
+        #expect(merged.completionEvidence?.codexTurnCompletedAt == discovered.updatedAt.timeIntervalSince1970)
+        #expect(merged.completionEvidence?.codexTurnID == discovered.completionEvidence?.codexTurnID)
+    }
+
+    @Test(arguments: [false, true])
     func staleCardCannotSendForItsReplacement(isQuestion: Bool) async throws {
         let sender = ControlledActionSender()
         defer { sender.finishAll() }
