@@ -60,7 +60,10 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     /// completion. It may still be this turn's first Watch notification even
     /// though it must not replace the newer local state.
     public func notifyLateCompletion(_ payload: SessionCompleted, session: AgentSession?) {
-        guard let session, !session.phase.requiresAttention, !session.isSessionEnded,
+        // Rejected action resolutions retire their exact request separately.
+        // They are not evidence that the currently observed turn completed.
+        guard payload.resolvedRequestID == nil,
+              let session, !session.phase.requiresAttention, !session.isSessionEnded,
               session.actionableRequestID == nil else { return }
         if let currentTurn = session.completionEvidence?.codexTurnID, let completedTurn = payload.codexTurnID {
             guard currentTurn == completedTurn else { return }

@@ -113,8 +113,11 @@ island or Watch. The bridge compares it with the retained helper's request, or
 with current state when no helper exists, before resolving anything. Missing IDs,
 wrong action kinds, duplicate resolutions, and IDs from replaced cards are
 acknowledged without changing state or sending a directive. Legacy commands
-without IDs still decode but cannot resolve actions. The Mac relay keeps the
-request ID available for repeated submissions until bridge resolution. The Watch
+without IDs still decode but cannot resolve actions. While the same Mac relay
+instance remains active, it keeps request IDs for repeated submissions until
+bridge resolution. Disabling Watch notifications discards that relay and its
+pending IDs. After re-enabling, an older Watch action can be dropped as unknown;
+the request can still be resolved on the Mac island. The Watch
 removes its card when sending an action; a failed iPhone-to-Mac post is logged
 without retrying, so this does not guarantee end-to-end Watch retries.
 When no helper owns a permission, the bridge publishes correlated
@@ -140,8 +143,7 @@ records without lifecycle clocks still decode using their display timestamp.
 Metadata updates do not advance these lifecycle clocks. Restoration can advance the known
 activity time without replacing the displayed phase, allowing a missed turn's
 completion to notify an app that still displays the previous completed turn.
-Within one app run, duplicate completions do not repeat island or Watch notifications. Historical
-events are explicitly wrapped as `replayed`; their requests, metadata and jump
+Historical events are explicitly wrapped as `replayed`; their requests, metadata and jump
 targets cannot replace newer lifecycle state. Current pending requests use
 unwrapped events and remain authoritative. Live metadata and jump-target updates
 follow delivery order without a lifecycle freshness gate. Hook and transcript
@@ -151,8 +153,10 @@ These content updates preserve phase, pending controls, activity and completion
 clocks, and never move the display timestamp backward or emit another completion.
 Historical replay retains lifecycle freshness checks regardless of metadata source.
 
-The Watch relay tracks completion delivery in memory, separately from the app's
-displayed phase. Its delivery history is not persisted: restarting the Mac app
+The Watch relay tracks completion delivery in memory for the lifetime of that
+relay instance, separately from the app's displayed phase. Turning notifications
+off and on replaces the relay and resets its history, even within one app run.
+Its delivery history is not persisted: restarting the Mac app
 can notify again for a restored completed turn. This existing restart limitation
 requires durable delivery tracking, which is outside the session-ordering change.
 A local denial or app-server completion cannot suppress the first Watch
@@ -161,7 +165,8 @@ replacing newer local state; earlier turns and dismissed sessions are excluded.
 Accepted resolution events also retire the corresponding Watch requests.
 When lifecycle freshness rejects a correlated resolution, the relay still retires
 that exact request UUID. Other pending Watch requests and newer app state remain
-intact. Duplicate cleanup does not emit another resolution.
+intact. A rejected action completion does not become a late notification for the
+current turn. Duplicate cleanup does not emit another resolution.
 
 Codex status observations retain their receipt timestamps for presentation, but
 completion delivery uses separate production-time evidence. Active/idle status

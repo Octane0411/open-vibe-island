@@ -8,6 +8,41 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [SessionPhase.running, .completed])
+    func rejectedActionCompletionCannotNotifyForANewerTurn(phase: SessionPhase) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        var session = AgentSession(id: "late-resolution", title: "Codex", tool: .codex,
+            phase: phase, summary: "B", updatedAt: start.addingTimeInterval(phase == .completed ? 15 : 13))
+        session.lastActivityAt = start.addingTimeInterval(13)
+        session.lastCompletionAt = start.addingTimeInterval(phase == .completed ? 15 : 12)
+        session.completionEvidence = SessionCompletionEvidence(activity: session.lastActivityAt,
+            codexTurnID: "B", codexTurnStartedAt: start.addingTimeInterval(12.5))
+        let request = PermissionRequest(title: "A", summary: "A permission", affectedPath: "")
+        relay.notifyEvent(.permissionRequested(PermissionRequested(sessionID: session.id,
+            request: request, timestamp: start.addingTimeInterval(10))), session: session)
+        var state = SessionState(sessions: [session])
+        let old = SessionCompleted(sessionID: session.id, summary: "A denied", timestamp: start.addingTimeInterval(14),
+            resolvedRequestID: request.id, resolvedRequestIssuedAt: start.addingTimeInterval(10))
+        #expect(!state.accepts(.sessionCompleted(old)))
+        // The app retires the exact request independently of late notification.
+        relay.resolvePendingRequest(sessionID: session.id, requestID: request.id)
+        relay.notifyLateCompletion(old, session: session)
+        #expect(recorder.resolvedIDs == [request.id.uuidString])
+        #expect(recorder.completionCount == 0)
+        let current = SessionCompleted(sessionID: session.id, summary: "B done",
+            timestamp: start.addingTimeInterval(14), codexTurnID: "B")
+        if state.accepts(.sessionCompleted(current)) {
+            state.apply(.sessionCompleted(current))
+            relay.notifyEvent(.sessionCompleted(current), session: state.session(id: session.id))
+        } else {
+            relay.notifyLateCompletion(current, session: session)
+        }
+        relay.notifyLateCompletion(current, session: state.session(id: session.id))
+        #expect(recorder.completionCount == 1)
+    }
+
     @Test(arguments: [false, true])
     func watchRetryRetainsRequestIdentityUntilResolution(isQuestion: Bool) {
         let session = AgentSession(id: "watch-action", title: "Waiting", tool: .codex,

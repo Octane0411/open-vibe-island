@@ -126,10 +126,18 @@ public struct SessionState: Equatable, Sendable {
             guard let resolvedRequestIssuedAt, let currentIssuedAt = session.actionableRequestAt,
                   resolvedRequestIssuedAt > currentIssuedAt else { return false }
         }
+        // Completion remains a boundary after another turn starts or waits.
+        // A placeholder's different ID cannot exempt an older turn's cleanup.
         if let resolvedRequestID, let resolvedRequestIssuedAt,
-           session.phase == .completed, session.actionableRequestID != resolvedRequestID,
+           session.actionableRequestID != resolvedRequestID,
            let completedAt = session.lastCompletionAt, completedAt >= resolvedRequestIssuedAt {
-            return false
+            let startedAfterCompletion = (session.completionEvidence?.codexTurnStartedAt ?? -.infinity)
+                > completedAt.timeIntervalSince1970
+            // A missed hook may share a restored completion's timestamp. Keep
+            // its placeholder cleanup unless a later turn is established.
+            if completedAt > resolvedRequestIssuedAt || session.phase == .completed || startedAfterCompletion {
+                return false
+            }
         }
         if isHistoricalRequest, timestamp <= (session.lastCompletionAt ?? .distantPast) { return false }
         return timestamp >= (session.lastActivityAt ?? .distantPast)
