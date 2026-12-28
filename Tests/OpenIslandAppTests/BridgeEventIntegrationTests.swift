@@ -6,6 +6,35 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test(arguments: [false, true])
+    func delayedHookRemainsActionableAfterBufferedIdle(isQuestion: Bool) async throws {
+        let sender = ControlledActionSender()
+        defer { sender.finishAll() }
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { try await sender.send($0) })
+        let start = Date.now.addingTimeInterval(-10)
+        let id = "delayed-hook-app"
+        model.state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let idle = try JSONDecoder().decode(CodexThreadStatus.self, from: Data(#"{"type":"idle"}"#.utf8))
+        model.codexAppServer.beginThreadSynchronization(at: start)
+        model.codexAppServer.handleNotification(.threadStatusChanged(threadId: id, status: idle), at: start.addingTimeInterval(2))
+        let pending = Self.pendingSession(isQuestion: isQuestion)
+        model.applyTrackedEvent(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: id, prompt: try #require(pending.questionPrompt), timestamp: start.addingTimeInterval(1)))
+            : .permissionRequested(PermissionRequested(sessionID: id, request: try #require(pending.permissionRequest), timestamp: start.addingTimeInterval(1))))
+        model.codexAppServer.finishThreadSynchronization()
+        let current = try #require(model.state.session(id: id))
+        #expect(current.actionableRequestID == pending.actionableRequestID)
+        let task = try #require(Self.sendAction(model, session: current, isQuestion: isQuestion))
+        await sender.waitForSend(0)
+        try sender.finish(0)
+        await task.value
+        #expect(model.state.session(id: id)?.actionableRequestID == pending.actionableRequestID)
+        model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(sessionID: id, summary: "Resolved",
+            timestamp: start.addingTimeInterval(4), resolvedRequestID: current.actionableRequestID)))
+        #expect(model.state.session(id: id)?.actionableRequestID == nil)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func recoveredRequestAlertsOnlyOnceAfterPresentation(isQuestion: Bool, initiallySuppressed: Bool) throws {
         let model = AppModel(sessionPersistenceEnabled: false)

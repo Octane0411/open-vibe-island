@@ -3,6 +3,48 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexAppServerLifecycleTests {
+    @Test
+    func cancelledPendingReadIgnoresLateResponse() async throws {
+        let client = CodexAppServerClient()
+        let pipe = Pipe()
+        client.stdin = pipe.fileHandleForWriting
+        defer { client.stop() }
+        let task = Task { try await client.latestTurn(threadID: "pending") }
+        let server = runMockServer {
+            let request = try #require(JSONSerialization.jsonObject(with: pipe.fileHandleForReading.availableData) as? [String: Any])
+            return try #require(request["id"] as? Int)
+        }
+        let id = try await server.value
+        #expect(client.pendingRequestCountForTests == 1)
+        task.cancel()
+        do { _ = try await task.value; Issue.record("Cancelled pending read succeeded") }
+        catch is CancellationError { }
+        var response = try JSONSerialization.data(withJSONObject: ["id": id, "result": ["data": []]])
+        response.append(10)
+        client.handleIncomingData(response)
+        #expect(client.pendingRequestCountForTests == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func optionalReadCancellationAndExpiredBudget(cancel: Bool) async throws {
+        let client = CodexAppServerClient()
+        let pipe = Pipe()
+        client.stdin = pipe.fileHandleForWriting
+        defer { client.stop() }
+        if cancel {
+            let task = Task { try await client.latestTurn(threadID: "cancelled") }
+            task.cancel()
+            do { _ = try await task.value; Issue.record("Cancelled read succeeded") }
+            catch is CancellationError { }
+        } else {
+            do {
+                _ = try await client.latestTurn(threadID: "expired", deadline: .now.advanced(by: .seconds(-1)))
+                Issue.record("Expired read succeeded")
+            } catch CodexAppServerError.timeout { }
+        }
+        #expect(client.pendingRequestCountForTests == 0)
+    }
+
     @Test(arguments: ["modern", "legacy", "empty", "disconnect"])
     func latestTurnUsesOneSummaryWithLegacyReadFallback(scenario: String) async throws {
         let client = CodexAppServerClient()

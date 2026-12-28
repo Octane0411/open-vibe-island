@@ -174,6 +174,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
         readBuffer.count
     }
     private var pendingRequests: [Int: CheckedContinuation<Data, any Error>] = [:]
+    var pendingRequestCountForTests: Int { lock.withLock { pendingRequests.count } }
     private var nextRequestID = 1
     private let lock = NSLock()
 
@@ -271,8 +272,8 @@ public final class CodexAppServerClient: @unchecked Sendable {
         stderrReadHandle = nil
         process?.terminate()
         process = nil
-        stdin = nil
         lock.lock()
+        stdin = nil
         let pending = pendingRequests
         pendingRequests.removeAll()
         lock.unlock()
@@ -317,7 +318,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
 
     /// Read one turn summary instead of loading a thread's entire history.
     /// Older servers without turn pagination use the existing read protocol.
-    public func latestTurn(threadID: String) async throws -> CodexTurn? {
+    public func latestTurn(threadID: String, deadline: ContinuousClock.Instant? = nil) async throws -> CodexTurn? {
         struct Params: Encodable {
             let threadId: String
             let limit = 1
@@ -325,7 +326,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
         }
         struct Page: Decodable { let data: [CodexTurn] }
         do {
-            let data = try await sendRequest(method: "thread/turns/list", params: Params(threadId: threadID))
+            let data = try await sendRequest(method: "thread/turns/list", params: Params(threadId: threadID), deadline: deadline)
             return try JSONDecoder().decode(Page.self, from: data).data.first
         } catch CodexAppServerError.rpcError {
             struct ReadParams: Encodable {
@@ -333,7 +334,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
                 let includeTurns = true
             }
             struct ReadResult: Decodable { let thread: CodexThread }
-            let data = try await sendRequest(method: "thread/read", params: ReadParams(threadId: threadID))
+            let data = try await sendRequest(method: "thread/read", params: ReadParams(threadId: threadID), deadline: deadline)
             return try JSONDecoder().decode(ReadResult.self, from: data).thread.turns?.last
         }
     }
@@ -381,7 +382,8 @@ public final class CodexAppServerClient: @unchecked Sendable {
     @discardableResult
     private func sendRequest<P: Encodable>(
         method: String,
-        params: P
+        params: P,
+        deadline: ContinuousClock.Instant? = nil
     ) async throws -> Data {
         guard let stdin else {
             throw CodexAppServerError.notConnected
@@ -406,27 +408,35 @@ public final class CodexAppServerClient: @unchecked Sendable {
         var line = try JSONSerialization.data(withJSONObject: envelope)
         line.append(contentsOf: [UInt8(ascii: "\n")])
 
-        // Race the response continuation against a timeout task.
-        // Without this, a wedged app-server (no disconnect, no reply)
-        // would leave the `await` suspended forever — pinning the
-        // continuation, the caller's Task, and any memory referenced
-        // by either.
-        let timeoutSeconds = requestTimeoutSeconds
-        let timeoutTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(timeoutSeconds))
-            guard !Task.isCancelled else { return }
-            self?.failPendingRequest(id: requestID, with: .timeout)
-        }
-        defer { timeoutTask.cancel() }
-
-        // Register the continuation BEFORE writing — a fast app-server can
-        // reply between write() and registration, which would cause
-        // handleResponse to drop the reply and hang the await forever.
-        return try await withCheckedThrowingContinuation { continuation in
-            lock.lock()
-            pendingRequests[requestID] = continuation
-            lock.unlock()
-            stdin.write(line)
+        let expires = min(deadline ?? .now.advanced(by: .seconds(requestTimeoutSeconds)),
+                          .now.advanced(by: .seconds(requestTimeoutSeconds)))
+        var timeoutTask: Task<Void, Never>?
+        defer { timeoutTask?.cancel() }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if Task.isCancelled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                guard self.stdin != nil, ContinuousClock.now < expires else {
+                    let error: CodexAppServerError = self.stdin == nil ? .disconnected : .timeout
+                    lock.unlock()
+                    continuation.resume(throwing: error)
+                    return
+                }
+                pendingRequests[requestID] = continuation
+                lock.unlock()
+                // Register before arming the timer, including an expired budget.
+                timeoutTask = Task { [weak self] in
+                    do { try await ContinuousClock().sleep(until: expires) } catch { return }
+                    self?.failPendingRequest(id: requestID, with: CodexAppServerError.timeout)
+                }
+                stdin.write(line)
+            }
+        } onCancel: {
+            self.failPendingRequest(id: requestID, with: CancellationError())
         }
     }
 
@@ -435,7 +445,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
     /// with `handleResponse`: whichever side wins the dictionary
     /// removal performs the resume; the other side gets `nil` and
     /// no-ops.
-    private func failPendingRequest(id: Int, with error: CodexAppServerError) {
+    private func failPendingRequest(id: Int, with error: any Error) {
         lock.lock()
         let continuation = pendingRequests.removeValue(forKey: id)
         lock.unlock()
