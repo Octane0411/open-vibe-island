@@ -130,7 +130,11 @@ Placeholder provenance travels with the request. A fresh hook resolution can
 clear a placeholder even if the app missed the original hook request, while
 the usual lifecycle checks still reject resolutions from an earlier turn.
 Creating or replacing a status placeholder does not advance the activity clock.
-Its receipt timestamp therefore cannot block cleanup produced earlier by a hook.
+It can accept earlier-produced cleanup when the request is known to follow the
+previous completion. If issue and completion clocks tie and a waiting placeholder
+arrived later, cleanup for a different UUID preserves that hint until its own
+resolution or fresh status ends the wait. Explicit new-turn boundaries are
+retained even when the hook omits a turn ID.
 Cleaning it up preserves the newer display timestamp and records the hook's
 actual activity time. Snapshot encoding preserves explicitly absent lifecycle
 clocks instead of reconstructing them from placeholder display dates.
@@ -163,10 +167,21 @@ A local denial or app-server completion cannot suppress the first Watch
 completion. A delayed completion for the current turn may notify without
 replacing newer local state; earlier turns and dismissed sessions are excluded.
 Accepted resolution events also retire the corresponding Watch requests.
+Correlated resolutions retire only their UUID, including accepted action events.
+An action denial is request cleanup, so it neither sends a turn-completion notice
+nor records completion history; the subsequent final reply still notifies once.
 When lifecycle freshness rejects a correlated resolution, the relay still retires
 that exact request UUID. Other pending Watch requests and newer app state remain
 intact. A rejected action completion does not become a late notification for the
 current turn. Duplicate cleanup does not emit another resolution.
+
+Permission and question UUIDs are delivered once per relay instance. Delivery
+admission runs on the HTTP endpoint's serial queue after checking for connected
+SSE clients, immediately before dispatch. The relay records request and completion
+history there, so attempts with no client do not suppress a later repeated event.
+This records dispatch to an existing connection, not receipt on the iPhone or
+Watch. The endpoint does not buffer events or automatically replay them when a
+client connects; a later source event can trigger another attempt.
 
 Codex status observations retain their receipt timestamps for presentation, but
 completion delivery uses separate production-time evidence. Active/idle status

@@ -3,6 +3,33 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: [false, true])
+    func unidentifiedBoundarySurvivesPartialContextAndWire(isStatus: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let session = AgentSession(id: "unknown-boundary", title: "Codex", tool: .codex,
+            phase: .completed, summary: "Done", updatedAt: start)
+        var state = SessionState(sessions: [session])
+        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "New turn", phase: .running,
+            timestamp: start.addingTimeInterval(1), isStatusObservation: isStatus, startsNewTurn: true)))
+        var context = try #require(state.session(id: session.id))
+        #expect(context.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(1).timeIntervalSince1970)
+        #expect(context.completionEvidence?.codexTurnID == nil)
+        context.lastActivityAt = start.addingTimeInterval(2)
+        context.completionEvidence?.codexTurnStartedAt = nil
+        state.apply(.sessionContextRestored(SessionContextRestored(session: context)))
+        let retained = try #require(state.session(id: session.id))
+        var data = try BridgeCodec.encodeLine(.event(.sessionContextRestored(SessionContextRestored(session: retained))))
+        var cursor = 0
+        var receiver = SessionState()
+        for envelope in try BridgeCodec.decodeLines(from: &data, scanCursor: &cursor) {
+            if case let .event(event) = envelope { receiver.apply(event) }
+        }
+        #expect(receiver.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(1).timeIntervalSince1970)
+        receiver.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "Another turn", phase: .running,
+            timestamp: start.addingTimeInterval(3), isStatusObservation: isStatus, startsNewTurn: true)))
+        #expect(receiver.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(3).timeIntervalSince1970)
+    }
+
     @Test(arguments: ["A", "B", ""])
     func partialEvidencePreservesOnlyTheSameIdentifiedTurn(turnID: String) {
         let start = Date(timeIntervalSince1970: 10_000)

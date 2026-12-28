@@ -133,9 +133,12 @@ public struct SessionState: Equatable, Sendable {
            let completedAt = session.lastCompletionAt, completedAt >= resolvedRequestIssuedAt {
             let startedAfterCompletion = (session.completionEvidence?.codexTurnStartedAt ?? -.infinity)
                 > completedAt.timeIntervalSince1970
-            // A missed hook may share a restored completion's timestamp. Keep
-            // its placeholder cleanup unless a later turn is established.
-            if completedAt > resolvedRequestIssuedAt || session.phase == .completed || startedAfterCompletion {
+            let placeholderAfterCompletion = session.actionableRequestIsStatusPlaceholder
+                && (session.actionableRequestAt ?? .distantPast) > completedAt
+            // With tied clocks, preserve a later waiting hint until its own
+            // resolution or a fresh status establishes that waiting has ended.
+            if completedAt > resolvedRequestIssuedAt || session.phase == .completed
+                || startedAfterCompletion || placeholderAfterCompletion {
                 return false
             }
         }
@@ -571,7 +574,7 @@ public struct SessionState: Equatable, Sendable {
         default: return false
         }
         guard var session = sessionsByID[id],
-              isStatus || turnID != nil || session.completionEvidence != nil else { return false }
+              isStatus || startsNewTurn || turnID != nil || session.completionEvidence != nil else { return false }
         var evidence = session.completionEvidence ?? SessionCompletionEvidence(activity: session.lastActivityAt)
         if isCompletion {
             guard accepted || turnID == evidence.codexTurnID else { return false }
@@ -584,6 +587,9 @@ public struct SessionState: Equatable, Sendable {
             evidence.codexTurnCompletedAt = max(evidence.codexTurnCompletedAt ?? -.infinity, timestamp.timeIntervalSince1970)
         } else if isStatus {
             guard accepted else { return false }
+            if startsNewTurn, turnID == nil {
+                evidence = SessionCompletionEvidence(activity: nil, codexTurnStartedAt: timestamp)
+            }
             if let turnID, turnID != evidence.codexTurnID {
                 // A real turn-start identifies a new turn, but its receipt time
                 // cannot supply that turn's production-time activity anchor.
@@ -623,7 +629,7 @@ public struct SessionState: Equatable, Sendable {
                 }
                 evidence.codexTurnID = turnID
                 if startsNewTurn {
-                    evidence.codexTurnStartedAt = turnID == nil ? nil
+                    evidence.codexTurnStartedAt = turnID == nil ? activityTime
                         : min(evidence.codexTurnStartedAt ?? .infinity, activityTime)
                 }
             }

@@ -185,12 +185,15 @@ public final class WatchHTTPEndpoint: @unchecked Sendable {
 
     // MARK: - SSE Push
 
-    /// Push an SSE event to all authenticated, connected clients.
-    public func pushEvent(_ event: WatchSSEEvent) {
+    /// Push to connected clients. Admission runs on the endpoint queue only
+    /// when a client exists, immediately before dispatch. This is not a receipt
+    /// acknowledgement from the iPhone or Watch.
+    public func pushEvent(_ event: WatchSSEEvent, admitting admission: @escaping @Sendable () -> Bool = { true }) {
         queue.async { [weak self] in
             guard let self else { return }
             let payload = event.sseString()
             guard let data = payload.data(using: .utf8) else { return }
+            guard !self.sseConnections.isEmpty, admission() else { return }
             for (id, connection) in self.sseConnections {
                 connection.send(content: data, completion: .contentProcessed { error in
                     if let error {
@@ -199,6 +202,10 @@ public final class WatchHTTPEndpoint: @unchecked Sendable {
                 })
             }
         }
+    }
+
+    func connectionSnapshotForTests() -> (port: UInt16?, count: Int) {
+        queue.sync { (listener?.port?.rawValue, sseConnections.count) }
     }
 
     // MARK: - Private: Listener
