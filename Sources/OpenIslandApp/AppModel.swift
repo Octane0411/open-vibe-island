@@ -775,8 +775,8 @@ final class AppModel {
         codexAppServer.onEvent = { [weak self] event in
             self?.applyTrackedEvent(event, ingress: .bridge)
         }
-        codexAppServer.onTurnIdentified = { [weak self] sessionID, turnID, previousID in
-            guard let self, self.state.identifyCodexTurn(sessionID: sessionID, turnID: turnID, replacing: previousID) else { return }
+        codexAppServer.onTurnIdentified = { [weak self] sessionID, turnID, previousSession in
+            guard let self, self.state.identifyCodexTurn(sessionID: sessionID, turnID: turnID, replacing: previousSession) else { return }
             self.discovery.scheduleCodexSessionPersistence()
         }
         codexAppServer.onStatusMessage = { [weak self] message in
@@ -810,6 +810,7 @@ final class AppModel {
             }
         }
         monitoring.onCodexAppMaintenanceTick = { [weak self] in
+            self?.codexAppServer.ensureConnected()
             self?.discovery.maintainCodexAppSessionsIfNeeded()
         }
         refreshOverlayDisplayConfiguration()
@@ -1693,7 +1694,19 @@ final class AppModel {
             return
         }
 
+        // The bridge can resolve a Deny before its send task resumes. Capture
+        // ownership before applying state removes the completed send attempt.
+        let resolvedLocalAction: String? = {
+            guard case let .sessionCompleted(payload) = event,
+                  let requestID = payload.resolvedRequestID,
+                  state.session(id: payload.sessionID)?.actionableRequestID == requestID,
+                  actionSendAttempts[payload.sessionID]?.requestID == requestID else { return nil }
+            return payload.sessionID
+        }()
         state.apply(deliveredEvent)
+        if let resolvedLocalAction, state.session(id: resolvedLocalAction)?.actionableRequestID == nil {
+            dismissNotificationSurfaceIfPresent(for: resolvedLocalAction)
+        }
         reconcileIslandSurfaceAfterStateChange()
         if ingress == .bridge && !deliveredEvent.isReplay {
             monitoring.markSessionAttached(for: event)

@@ -409,6 +409,9 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
     /// Activity explicitly attributed to codexTurnID. Unidentified requests
     /// advance activity without being assigned to the previous completed turn.
     public var codexTurnActivityAt: TimeInterval?
+    /// Attachment identified this turn while presentation still belongs to a
+    /// prior turn. Cleared when this turn's lifecycle is actually observed.
+    public var codexTurnIdentityOnly: Bool?
 
     public init(activity: Date?, codexTurnID: String? = nil, codexTurnStartedAt: Date? = nil, codexTurnCompletedAt: Date? = nil) {
         self.activity = activity?.timeIntervalSince1970
@@ -437,11 +440,17 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
         merged.codexTurnStartedAt = [codexTurnStartedAt, previous.codexTurnStartedAt].compactMap { $0 }.min()
         merged.codexTurnCompletedAt = [codexTurnCompletedAt, previous.codexTurnCompletedAt].compactMap { $0 }.max()
         merged.codexTurnActivityAt = [codexTurnActivityAt, previous.codexTurnActivityAt].compactMap { $0 }.max()
+        merged.codexTurnIdentityOnly = codexTurnIdentityOnly ?? previous.codexTurnIdentityOnly
+        if merged.codexTurnIdentityOnly != nil,
+           codexTurnIdentityOnly == false || previous.codexTurnIdentityOnly == false
+            || merged.codexTurnStartedAt != nil || merged.codexTurnCompletedAt != nil {
+            merged.codexTurnIdentityOnly = false
+        }
         return merged
     }
 
     private enum CodingKeys: String, CodingKey {
-        case activity, codexTurnID, codexTurnStartedAt, codexTurnCompletedAt, codexTurnActivityAt
+        case activity, codexTurnID, codexTurnStartedAt, codexTurnCompletedAt, codexTurnActivityAt, codexTurnIdentityOnly
     }
 
     public init(from decoder: any Decoder) throws {
@@ -450,6 +459,7 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
         codexTurnID = try values.decodeIfPresent(String.self, forKey: .codexTurnID)
         codexTurnStartedAt = try values.decodeIfPresent(TimeInterval.self, forKey: .codexTurnStartedAt)
         codexTurnCompletedAt = try values.decodeIfPresent(TimeInterval.self, forKey: .codexTurnCompletedAt)
+        codexTurnIdentityOnly = try values.decodeIfPresent(Bool.self, forKey: .codexTurnIdentityOnly)
         // Old snapshots do not distinguish attributed and unidentified activity.
         // Retain their conservative freshness bound until new evidence arrives.
         codexTurnActivityAt = values.contains(.codexTurnActivityAt)
@@ -463,6 +473,7 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
         try values.encodeIfPresent(codexTurnID, forKey: .codexTurnID)
         try values.encodeIfPresent(codexTurnStartedAt, forKey: .codexTurnStartedAt)
         try values.encodeIfPresent(codexTurnCompletedAt, forKey: .codexTurnCompletedAt)
+        try values.encodeIfPresent(codexTurnIdentityOnly, forKey: .codexTurnIdentityOnly)
         // Explicit null distinguishes known absence from the legacy fallback.
         try values.encode(codexTurnActivityAt, forKey: .codexTurnActivityAt)
     }
@@ -511,6 +522,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     public var questionPrompt: QuestionPrompt?
     public var jumpTarget: JumpTarget?
     public var codexMetadata: CodexSessionMetadata?
+    public var codexMetadataUpdatedAt: Date?
     public var claudeMetadata: ClaudeSessionMetadata?
     public var geminiMetadata: GeminiSessionMetadata?
     public var openCodeMetadata: OpenCodeSessionMetadata?
@@ -593,6 +605,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         self.actionableRequestAt = permissionRequest != nil || questionPrompt != nil ? updatedAt : nil
         self.jumpTarget = jumpTarget
         self.codexMetadata = codexMetadata
+        self.codexMetadataUpdatedAt = codexMetadata == nil ? nil : updatedAt
         self.claudeMetadata = claudeMetadata
         self.geminiMetadata = geminiMetadata
         self.openCodeMetadata = openCodeMetadata
@@ -620,6 +633,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         case questionPrompt
         case jumpTarget
         case codexMetadata
+        case codexMetadataUpdatedAt
         case claudeMetadata
         case geminiMetadata
         case openCodeMetadata
@@ -654,6 +668,8 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
             ?? (permissionRequest != nil || questionPrompt != nil ? updatedAt : nil)
         jumpTarget = try container.decodeIfPresent(JumpTarget.self, forKey: .jumpTarget)
         codexMetadata = try container.decodeIfPresent(CodexSessionMetadata.self, forKey: .codexMetadata)
+        codexMetadataUpdatedAt = try container.decodeIfPresent(TimeInterval.self, forKey: .codexMetadataUpdatedAt)
+            .map { Date(timeIntervalSince1970: $0) }
         claudeMetadata = try container.decodeIfPresent(ClaudeSessionMetadata.self, forKey: .claudeMetadata)
         geminiMetadata = try container.decodeIfPresent(GeminiSessionMetadata.self, forKey: .geminiMetadata)
         openCodeMetadata = try container.decodeIfPresent(OpenCodeSessionMetadata.self, forKey: .openCodeMetadata)
@@ -686,6 +702,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         try container.encodeIfPresent(questionPrompt, forKey: .questionPrompt)
         try container.encodeIfPresent(jumpTarget, forKey: .jumpTarget)
         try container.encodeIfPresent(codexMetadata, forKey: .codexMetadata)
+        try container.encodeIfPresent(codexMetadataUpdatedAt?.timeIntervalSince1970, forKey: .codexMetadataUpdatedAt)
         try container.encodeIfPresent(claudeMetadata, forKey: .claudeMetadata)
         try container.encodeIfPresent(geminiMetadata, forKey: .geminiMetadata)
         try container.encodeIfPresent(openCodeMetadata, forKey: .openCodeMetadata)

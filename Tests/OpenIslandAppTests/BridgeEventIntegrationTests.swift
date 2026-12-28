@@ -6,6 +6,32 @@ import OpenIslandCore
 @MainActor
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
+    @Test(arguments: [false, true], [false, true])
+    func denialResolutionBeforeSendReturnPreservesSurfaceOwnership(usesAction: Bool, replacement: Bool) async throws {
+        let sender = ControlledActionSender()
+        defer { sender.finishAll() }
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { try await sender.send($0) })
+        model.suppressFrontmostNotifications = false
+        let pending = Self.pendingSession(isQuestion: false)
+        let request = try #require(pending.permissionRequest)
+        model.state = SessionState(sessions: [pending])
+        model.notchStatus = .opened
+        model.notchOpenReason = .notification
+        model.islandSurface = .sessionList(actionableSessionID: pending.id)
+        let task = try #require(usesAction
+            ? model.approvePermission(for: pending.id, requestID: request.id, action: .deny)
+            : model.approvePermission(for: pending.id, requestID: request.id, approved: false))
+        await sender.waitForSend(0)
+        let newer = Self.pendingSession(isQuestion: false)
+        if replacement { model.state = SessionState(sessions: [newer]) }
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: pending.id, summary: "Denied",
+            timestamp: .now, resolvedRequestID: request.id, resolvedRequestIssuedAt: pending.actionableRequestAt)))
+        try sender.finish(0)
+        await task.value
+        #expect(model.notchStatus == (replacement ? .opened : .closed))
+        #expect(model.state.session(id: pending.id)?.permissionRequest == (replacement ? newer.permissionRequest : nil))
+    }
+
     @Test(arguments: [false, true])
     func successfulDenialDoesNotReopenCompletionNotification(usesAction: Bool) async throws {
         let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { _ in })

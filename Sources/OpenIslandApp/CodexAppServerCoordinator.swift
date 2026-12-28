@@ -21,6 +21,17 @@ final class CodexAppServerCoordinator {
     private var connectionGeneration = UUID()
 
     @ObservationIgnored
+    private var retryAfter: ContinuousClock.Instant?
+
+    func canAttemptConnection(at now: ContinuousClock.Instant = .now) -> Bool {
+        !isConnected && connectTask == nil && retryAfter.map { now >= $0 } != false
+    }
+
+    func deferConnectionRetry(at now: ContinuousClock.Instant = .now) {
+        retryAfter = now.advanced(by: .seconds(5))
+    }
+
+    @ObservationIgnored
     private var isSynchronizingThreads = false
 
     @ObservationIgnored
@@ -34,7 +45,7 @@ final class CodexAppServerCoordinator {
     var onEvent: ((AgentEvent) -> Void)?
 
     @ObservationIgnored
-    var onTurnIdentified: ((_ sessionID: String, _ turnID: String, _ expectedPreviousID: String?) -> Void)?
+    var onTurnIdentified: ((_ sessionID: String, _ turnID: String, _ expectedSession: AgentSession?) -> Void)?
 
     /// Callback to log status messages.
     @ObservationIgnored
@@ -52,7 +63,7 @@ final class CodexAppServerCoordinator {
     /// Codex.app is detected as running.  Idempotent — does nothing if
     /// already connected or a connection attempt is in progress.
     func ensureConnected() {
-        guard !isConnected, connectTask == nil else { return }
+        guard canAttemptConnection() else { return }
 
         // Resolve the Codex.app bundle location dynamically — users may
         // have installed Codex outside `/Applications` (e.g. ~/Applications).
@@ -98,6 +109,8 @@ final class CodexAppServerCoordinator {
 
                 // Fetch currently loaded threads and create sessions.
                 try await self.syncLoadedThreads()
+                guard self.connectionGeneration == generation, !Task.isCancelled else { return }
+                self.retryAfter = nil
             } catch {
                 newClient.stop()
                 guard self.connectionGeneration == generation else { return }
@@ -108,6 +121,7 @@ final class CodexAppServerCoordinator {
                 self.connectTask = nil
                 self.client = nil
                 self.isConnected = false
+                self.deferConnectionRetry()
                 self.onStatusMessage?("Failed to connect to Codex app-server: \(error.localizedDescription)")
             }
         }
@@ -116,6 +130,7 @@ final class CodexAppServerCoordinator {
     /// Disconnect and clean up.  Called when Codex.app is no longer running.
     func disconnect() {
         connectionGeneration = UUID()
+        retryAfter = nil
         deferredNotifications.removeAll()
         isSynchronizingThreads = false
         synchronizationStartedAt = nil
@@ -141,16 +156,11 @@ final class CodexAppServerCoordinator {
                 emitSessionStarted(from: thread, at: synchronizationStartedAt ?? .now)
                 created += 1
             }
-            let previousTurnID = sessionLookup?(thread.id)?.completionEvidence?.codexTurnID
-            let turn: CodexTurn?
             do {
-                turn = try await client.latestTurn(threadID: thread.id)
+                try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id) }
             } catch CodexAppServerError.rpcError {
                 // A listed thread can unload before its turn is read.
                 continue
-            }
-            if let turn, !Task.isCancelled {
-                onTurnIdentified?(thread.id, turn.id, previousTurnID)
             }
         }
         if created > 0 {
@@ -159,6 +169,14 @@ final class CodexAppServerCoordinator {
     }
 
     // MARK: - Notification handling
+
+    func identifyLatestTurn(threadID: String, read: () async throws -> CodexTurn?) async throws {
+        let generation = connectionGeneration
+        let previousSession = sessionLookup?(threadID)
+        if let turn = try await read(), !Task.isCancelled, generation == connectionGeneration {
+            onTurnIdentified?(threadID, turn.id, previousSession)
+        }
+    }
 
     func beginThreadSynchronization(at timestamp: Date = .now) {
         isSynchronizingThreads = true

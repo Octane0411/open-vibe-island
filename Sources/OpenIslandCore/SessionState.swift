@@ -54,18 +54,24 @@ public struct SessionState: Equatable, Sendable {
     }
 
     /// A current-turn read establishes identity without advancing lifecycle or
-    /// production clocks. An intervening identified event wins over that read.
+    /// production clocks. Any intervening evidence change wins over that read.
     @discardableResult
-    public mutating func identifyCodexTurn(sessionID: String, turnID: String, replacing expectedTurnID: String?) -> Bool {
+    public mutating func identifyCodexTurn(sessionID: String, turnID: String, replacing expectedSession: AgentSession?) -> Bool {
         guard var session = sessionsByID[sessionID], session.tool == .codex,
-              session.completionEvidence?.codexTurnID == expectedTurnID,
-              expectedTurnID != turnID else { return false }
+              let expectedSession, expectedSession.id == sessionID,
+              session.completionEvidence == expectedSession.completionEvidence,
+              session.lastActivityAt == expectedSession.lastActivityAt,
+              session.lastCompletionAt == expectedSession.lastCompletionAt,
+              session.actionableRequestID == expectedSession.actionableRequestID,
+              session.phase == expectedSession.phase,
+              expectedSession.completionEvidence?.codexTurnID != turnID else { return false }
         let previous = session.completionEvidence
         let attributedAt = [previous?.codexTurnActivityAt, previous?.codexTurnStartedAt, previous?.codexTurnCompletedAt]
             .compactMap { $0 }.max() ?? -.infinity
         let unassignedActivity = (previous?.activity).flatMap { $0 > attributedAt ? Date(timeIntervalSince1970: $0) : nil }
         var evidence = SessionCompletionEvidence(activity: unassignedActivity, codexTurnID: turnID)
         evidence.codexTurnActivityAt = nil
+        evidence.codexTurnIdentityOnly = true
         session.completionEvidence = evidence
         upsert(session)
         return true
@@ -113,6 +119,7 @@ public struct SessionState: Equatable, Sendable {
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .sessionMetadataUpdated(p):
             guard event.isReplay else { return true }
+            if let metadataAt = sessionsByID[p.sessionID]?.codexMetadataUpdatedAt, p.timestamp < metadataAt { return false }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .claudeSessionMetadataUpdated(p):
             guard event.isReplay else { return true }
@@ -173,6 +180,7 @@ public struct SessionState: Equatable, Sendable {
         guard payload.startsNewTurn == true else { return false }
         guard let turnID = payload.codexTurnID,
               turnID == session.completionEvidence?.codexTurnID else { return true }
+        if session.completionEvidence?.codexTurnIdentityOnly == true { return true }
         // New to the watcher does not mean new to this receiver. Restored
         // context may, however, retain the old completed card for a newer turn.
         return (session.lastActivityAt ?? .distantPast) > (session.lastCompletionAt ?? .distantPast)
@@ -184,6 +192,8 @@ public struct SessionState: Equatable, Sendable {
         guard accepts(.sessionCompleted(payload)),
               let previous = sessionsByID[payload.sessionID] else { return false }
         if let completedAt = previous.lastCompletionAt, payload.timestamp <= completedAt { return false }
+        if let turnID = payload.codexTurnID, turnID == previous.completionEvidence?.codexTurnID,
+           previous.completionEvidence?.codexTurnIdentityOnly == true { return true }
         if previous.tool == .antigravity,
            let completedAt = payload.antigravityMetadata?.turn?.completedAt,
            completedAt != previous.antigravityMetadata?.turn?.completedAt { return true }
@@ -247,7 +257,11 @@ public struct SessionState: Equatable, Sendable {
             if existing.jumpTarget != previousTarget {
                 Self.refreshCodexAppClassification(for: &existing)
             }
-            existing.codexMetadata = existing.codexMetadata ?? context.codexMetadata
+            existing.isRemote = existing.isRemote || context.isRemote
+            if existing.codexMetadata == nil, existing.codexMetadataUpdatedAt == nil {
+                existing.codexMetadata = context.codexMetadata
+                existing.codexMetadataUpdatedAt = context.codexMetadataUpdatedAt
+            }
             existing.claudeMetadata = existing.claudeMetadata ?? context.claudeMetadata
             existing.geminiMetadata = existing.geminiMetadata ?? context.geminiMetadata
             existing.openCodeMetadata = existing.openCodeMetadata ?? context.openCodeMetadata
@@ -314,6 +328,10 @@ public struct SessionState: Equatable, Sendable {
                 session.processNotSeenCount = previous?.processNotSeenCount ?? 0
                 if let previous {
                     session.updatedAt = max(previous.updatedAt, payload.timestamp)
+                    if let metadataAt = previous.codexMetadataUpdatedAt, metadataAt > payload.timestamp {
+                        session.codexMetadata = previous.codexMetadata
+                        session.codexMetadataUpdatedAt = metadataAt
+                    }
                     if previous.phase.requiresAttention, previous.actionableRequestID != nil,
                        let requestAt = previous.actionableRequestAt, requestAt > payload.timestamp {
                         // Status placeholders do not advance lifecycle clocks.
@@ -373,7 +391,13 @@ public struct SessionState: Equatable, Sendable {
             }
             session.updatedAt = preservesPlaceholderDisplay ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if !preservesActionableState {
-                if payload.phase == .completed { session.lastCompletionAt = payload.timestamp }
+                if payload.phase == .completed {
+                    session.lastCompletionAt = payload.timestamp
+                    if let turnID = payload.codexTurnID, turnID == session.completionEvidence?.codexTurnID,
+                       session.completionEvidence?.codexTurnIdentityOnly == true {
+                        session.completionEvidence?.codexTurnIdentityOnly = false
+                    }
+                }
                 else { session.lastActivityAt = payload.timestamp }
             }
             upsert(session)
@@ -422,6 +446,9 @@ public struct SessionState: Equatable, Sendable {
             session.actionableRequestAt = nil
             session.updatedAt = payload.timestamp
             session.lastCompletionAt = payload.timestamp
+            if payload.resolvedRequestID == nil, session.completionEvidence?.codexTurnIdentityOnly == true {
+                session.completionEvidence?.codexTurnIdentityOnly = false
+            }
             if payload.isSessionEnd == true {
                 session.isSessionEnded = true
             }
@@ -446,6 +473,7 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.codexMetadata = payload.codexMetadata.isEmpty ? nil : payload.codexMetadata
+            session.codexMetadataUpdatedAt = max(session.codexMetadataUpdatedAt ?? .distantPast, payload.timestamp)
             session.updatedAt = max(session.updatedAt, payload.timestamp)
             upsert(session)
 
@@ -614,6 +642,7 @@ public struct SessionState: Equatable, Sendable {
             }
             evidence.codexTurnID = turnID
             evidence.codexTurnCompletedAt = max(evidence.codexTurnCompletedAt ?? -.infinity, timestamp.timeIntervalSince1970)
+            if evidence.codexTurnIdentityOnly == true { evidence.codexTurnIdentityOnly = false }
         } else if isStatus {
             guard accepted else { return false }
             if startsNewTurn, turnID == nil {
@@ -665,6 +694,9 @@ public struct SessionState: Equatable, Sendable {
             if turnID != nil {
                 evidence.codexTurnActivityAt = max(evidence.codexTurnActivityAt ?? -.infinity, activityTime)
             }
+        }
+        if accepted, startsNewTurn, turnID != nil, evidence.codexTurnIdentityOnly == true {
+            evidence.codexTurnIdentityOnly = false
         }
         guard evidence != session.completionEvidence else { return false }
         session.completionEvidence = evidence

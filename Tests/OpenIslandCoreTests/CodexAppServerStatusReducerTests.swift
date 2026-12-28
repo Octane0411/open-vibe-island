@@ -3,6 +3,39 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexAppServerStatusReducerTests {
+    @Test(arguments: [false, true], [false, true])
+    func attachedTurnCanRunAndCompleteWithoutStatusRepair(statusCompletesFirst: Bool, appliesBoundary: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "attached-next", title: "Codex", tool: .codex, phase: .completed, summary: "A done", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: "A", codexTurnCompletedAt: start)
+        var state = SessionState(sessions: [session])
+        let attached = state.identifyCodexTurn(sessionID: session.id, turnID: "B", replacing: session)
+        #expect(attached)
+        let persisted = try JSONDecoder().decode(CodexTrackedSessionRecord.self, from: JSONEncoder().encode(CodexTrackedSessionRecord(session: try #require(state.session(id: session.id)))))
+        state = SessionState(sessions: [persisted.session])
+        let boundary = SessionActivityUpdated(sessionID: session.id, summary: "B working", phase: .running,
+            timestamp: start.addingTimeInterval(1), codexTurnID: "B", startsNewTurn: true)
+        if statusCompletesFirst {
+            state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "B idle", phase: .completed,
+                timestamp: start.addingTimeInterval(1), isStatusObservation: true, codexTurnID: "B")))
+            #expect(!state.acceptsRolloutActivity(boundary))
+        } else {
+            #expect(state.acceptsRolloutActivity(boundary))
+            if appliesBoundary {
+                state.apply(.activityUpdated(boundary))
+                #expect(state.session(id: session.id)?.phase == .running)
+            }
+        }
+        let completed = SessionCompleted(sessionID: session.id, summary: "B done", timestamp: start.addingTimeInterval(2), codexTurnID: "B")
+        #expect(state.isNewCompletion(completed) == !statusCompletesFirst)
+        state.apply(.sessionCompleted(completed))
+        #expect(state.session(id: session.id)?.phase == .completed)
+        var duplicateBoundary = boundary
+        duplicateBoundary.timestamp = start.addingTimeInterval(3)
+        #expect(!state.acceptsRolloutActivity(duplicateBoundary))
+        #expect(!state.isNewCompletion(completed))
+    }
+
     @Test(arguments: [SessionPhase.completed, .waitingForApproval, .waitingForAnswer])
     func attachmentIdentifiesCurrentTurnWithoutReplacingControls(phase: SessionPhase) throws {
         let start = Date(timeIntervalSince1970: 10_000)
@@ -13,7 +46,7 @@ struct CodexAppServerStatusReducerTests {
         session.lastCompletionAt = start
         session.completionEvidence = SessionCompletionEvidence(activity: start.addingTimeInterval(-1), codexTurnID: "A", codexTurnCompletedAt: start)
         var state = SessionState(sessions: [session])
-        let identified = state.identifyCodexTurn(sessionID: session.id, turnID: "B", replacing: "A")
+        let identified = state.identifyCodexTurn(sessionID: session.id, turnID: "B", replacing: session)
         #expect(identified)
         let attached = try #require(state.session(id: session.id))
         #expect(attached.completionEvidence?.codexTurnID == "B")
@@ -30,7 +63,7 @@ struct CodexAppServerStatusReducerTests {
         #expect(attached.actionableRequestAt == session.actionableRequestAt)
         #expect(!state.accepts(.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Old", timestamp: start.addingTimeInterval(2), codexTurnID: "A"))))
         #expect(state.accepts(.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Current", timestamp: start.addingTimeInterval(2), codexTurnID: "B"))))
-        let replaced = state.identifyCodexTurn(sessionID: session.id, turnID: "C", replacing: "A")
+        let replaced = state.identifyCodexTurn(sessionID: session.id, turnID: "C", replacing: session)
         #expect(!replaced)
         #expect(state.session(id: session.id) == attached)
     }

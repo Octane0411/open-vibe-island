@@ -3,6 +3,46 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: [false, true])
+    func replayMetadataCannotReplaceANewerValueOrClear(cleared: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "metadata-clock", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let newest = cleared ? CodexSessionMetadata() : CodexSessionMetadata(lastAssistantMessage: "New preview")
+        state.apply(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "metadata-clock", codexMetadata: newest, timestamp: start.addingTimeInterval(2))))
+        let record = CodexTrackedSessionRecord(session: try #require(state.session(id: "metadata-clock")))
+        state = SessionState(sessions: [try JSONDecoder().decode(CodexTrackedSessionRecord.self, from: JSONEncoder().encode(record)).session])
+        let expected = state.session(id: "metadata-clock")?.codexMetadata
+        state.apply(.replayed(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "metadata-clock",
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Old preview"), timestamp: start.addingTimeInterval(1)))))
+        #expect(state.session(id: "metadata-clock")?.codexMetadata == expected)
+        #expect(state.session(id: "metadata-clock")?.lastActivityAt == start)
+        state.apply(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "metadata-clock",
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "Live receipt"), timestamp: start.addingTimeInterval(1))))
+        #expect(state.session(id: "metadata-clock")?.codexMetadata?.lastAssistantMessage == "Live receipt")
+    }
+
+    @Test
+    func remoteContextRestoresIdentityWithoutRestoringLiveness() throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var local = AgentSession(id: "remote-context", title: "Claude", tool: .claudeCode, attachmentState: .detached,
+            phase: .completed, summary: "Restored", updatedAt: start)
+        local.processNotSeenCount = 7
+        var remote = local
+        remote.isRemote = true
+        remote.isProcessAlive = true
+        remote.attachmentState = .attached
+        remote.processNotSeenCount = 0
+        let decoded = try JSONDecoder().decode(SessionContextRestored.self, from: JSONEncoder().encode(SessionContextRestored(session: remote)))
+        var state = SessionState(sessions: [local])
+        state.apply(.sessionContextRestored(decoded))
+        let restored = try #require(state.session(id: local.id))
+        #expect(restored.isRemote)
+        #expect(!restored.isProcessAlive)
+        #expect(restored.attachmentState == .detached)
+        #expect(restored.processNotSeenCount == 7)
+    }
+
     @Test(arguments: [false, true], [-1.0, 0.0, 1.0])
     func replayedStartPreservesOnlyNewerWaitingState(isQuestion: Bool, requestOffset: Double) throws {
         let startedAt = Date(timeIntervalSince1970: 10_000)

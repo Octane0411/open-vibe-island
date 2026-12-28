@@ -53,6 +53,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
     public var lifecycleClock: SessionLifecycleClock? = nil
     public var jumpTarget: JumpTarget?
     public var codexMetadata: CodexSessionMetadata?
+    public var codexMetadataUpdatedAt: TimeInterval?
 
     public init(
         sessionID: String,
@@ -89,6 +90,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
             codexMetadata: session.codexMetadata
         )
         lifecycleClock = SessionLifecycleClock(session: session)
+        codexMetadataUpdatedAt = session.codexMetadataUpdatedAt?.timeIntervalSince1970
     }
 
     public var session: AgentSession {
@@ -109,6 +111,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         // falling back to CLI subprocess matching (which would kill them).
         session.isCodexAppSession = jumpTarget?.terminalApp == "Codex.app"
         lifecycleClock?.restore(into: &session)
+        session.codexMetadataUpdatedAt = codexMetadataUpdatedAt.map { Date(timeIntervalSince1970: $0) }
         return session
     }
 
@@ -123,6 +126,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         case lifecycleClock
         case jumpTarget
         case codexMetadata
+        case codexMetadataUpdatedAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -137,6 +141,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         lifecycleClock = try container.decodeIfPresent(SessionLifecycleClock.self, forKey: .lifecycleClock)
         jumpTarget = try container.decodeIfPresent(JumpTarget.self, forKey: .jumpTarget)
         codexMetadata = try container.decodeIfPresent(CodexSessionMetadata.self, forKey: .codexMetadata)
+        codexMetadataUpdatedAt = try container.decodeIfPresent(TimeInterval.self, forKey: .codexMetadataUpdatedAt)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -151,6 +156,7 @@ public struct CodexTrackedSessionRecord: Equatable, Codable, Sendable {
         try container.encodeIfPresent(lifecycleClock, forKey: .lifecycleClock)
         try container.encodeIfPresent(jumpTarget, forKey: .jumpTarget)
         try container.encodeIfPresent(codexMetadata, forKey: .codexMetadata)
+        try container.encodeIfPresent(codexMetadataUpdatedAt, forKey: .codexMetadataUpdatedAt)
     }
 }
 

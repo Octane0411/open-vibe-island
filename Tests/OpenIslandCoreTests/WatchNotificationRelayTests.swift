@@ -8,6 +8,27 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test
+    func attachmentReadCannotOverwriteAnUnidentifiedPrompt() throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "attachment-race", title: "Codex", tool: .codex, phase: .running, summary: "A", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: start)
+        var state = SessionState(sessions: [session])
+        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "B prompt", phase: .running,
+            timestamp: start.addingTimeInterval(2), startsNewTurn: true)))
+        let beforeAttachment = state
+        let attached = state.identifyCodexTurn(sessionID: session.id, turnID: "A", replacing: session)
+        #expect(!attached)
+        #expect(state == beforeAttachment)
+        let old = SessionCompleted(sessionID: session.id, summary: "Old A completion", timestamp: start.addingTimeInterval(1), codexTurnID: "A")
+        #expect(!state.accepts(.sessionCompleted(old)))
+        state.applyRejectedEvent(.sessionCompleted(old))
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        relay.notifyLateCompletion(old, session: state.session(id: session.id))
+        #expect(recorder.completionCount == 0)
+    }
+
     @Test(arguments: [false, true], [false, true])
     func unidentifiedCompletionAfterNewRequestDoesNotInheritOldTurn(isQuestion: Bool, denied: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)

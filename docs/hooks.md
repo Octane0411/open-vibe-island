@@ -73,6 +73,8 @@ not a lifecycle start: existing sessions keep their requests, phase, display tim
 attachment and liveness decisions. Absent sessions receive the retained baseline,
 including runtime flags carried explicitly by the transport payload. Restoration
 does not trigger process-alive marking, start notifications or Watch events.
+Remote context restores remote-session identity while preserving the monitor's
+attachment, process-alive, and missed-process decisions.
 Replayed events do not trigger attachment or process-alive marking in app
 monitoring. Accepted events still update session state, and live bridge events
 retain their monitoring updates. Replayed starts preserve existing attachment,
@@ -120,6 +122,8 @@ resolution or request replacement removes it. Feedback belongs to a particular
 request and send attempt, so a late result cannot alter a newer card or retry.
 Correlated denials close the pending action without presenting a second Mac
 completion notification or playing its notification sound.
+This also closes the matching notification when the resolution arrives before
+the send returns; a replacement request retains its own surface.
 Approval and answer commands carry the UUID of the request displayed on the
 island or Watch. The bridge compares it with the retained helper's request, or
 with current state when no helper exists, before resolving anything. Missing IDs,
@@ -168,6 +172,9 @@ receipt, so comparing them can discard an undelivered reply or navigation repair
 These content updates preserve phase, pending controls, activity and completion
 clocks, and never move the display timestamp backward or emit another completion.
 Historical replay retains lifecycle freshness checks regardless of metadata source.
+Codex metadata also retains its own update clock across persistence. An older
+replayed preview cannot overwrite a newer live value or explicit clear, even if
+no lifecycle event occurred between the metadata updates.
 
 The Watch relay tracks completion delivery in memory for the lifetime of that
 relay instance, separately from the app's displayed phase. Turning notifications
@@ -248,6 +255,14 @@ sync finishes, then apply in arrival order with their original receipt times.
 Identity restoration leaves lifecycle clocks unchanged, so an older queued
 completion cannot clear a newer hook request. Disconnecting discards that queue,
 and callbacks from an older connection cannot update a replacement connection.
+The read compares the completion evidence, lifecycle clocks, phase, and action
+identity captured before awaiting its result. Intervening unidentified activity
+also invalidates it, including sessions with no completion evidence yet. Attachment-only
+identity is distinguished from an observed completed turn; the next real rollout
+boundary can reopen the session without inventing an attachment-time activity.
+Failed synchronization closes that client. While Codex remains open, maintenance
+ticks retry after a five-second monotonic cooldown, with at most one connection
+attempt active. Disconnect invalidates in-flight reads and clears the cooldown.
 The read requests one turn through `thread/turns/list`; older servers use
 `thread/read` with turns included as a compatibility fallback.
 
