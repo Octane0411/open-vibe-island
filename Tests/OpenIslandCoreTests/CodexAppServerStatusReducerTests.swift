@@ -3,6 +3,23 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexAppServerStatusReducerTests {
+    @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [-1.0, 0.0, 1.0])
+    func waitingStatusCannotCrossANewerCompletion(flag: String, offset: Double) {
+        let completedAt = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "waiting-order", title: "Codex", tool: .codex,
+            phase: .completed, summary: "Done", updatedAt: completedAt)
+        session.updatedAt = completedAt.addingTimeInterval(5)
+        var state = SessionState(sessions: [session])
+        let events = CodexAppServerStatusReducer.events(threadID: session.id,
+            status: CodexThreadStatus(type: .active, activeFlags: [flag]), session: session, at: completedAt.addingTimeInterval(offset))
+        for event in events { state.apply(event) }
+        if offset <= 0 { #expect(state.session(id: session.id) == session) }
+        else {
+            #expect(state.session(id: session.id)?.phase.requiresAttention == true)
+            #expect(state.session(id: session.id)?.updatedAt == session.updatedAt)
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func attachedTurnCanRunAndCompleteWithoutStatusRepair(statusCompletesFirst: Bool, appliesBoundary: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)

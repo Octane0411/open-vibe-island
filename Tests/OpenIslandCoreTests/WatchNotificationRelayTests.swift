@@ -8,6 +8,32 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [false, true])
+    func productionCompletionCutoffAllowsDelayedNextRequest(hasSeparateClock: Bool) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let id = "production-cutoff"
+        var state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+            phase: .running, summary: "A working", updatedAt: start)])
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        func apply(_ event: AgentEvent) {
+            #expect(state.accepts(event))
+            state.apply(event)
+            relay.notifyEvent(event, session: state.session(id: id))
+        }
+        apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
+            timestamp: start.addingTimeInterval(hasSeparateClock ? 5 : 2), codexTurnID: "A",
+            codexTurnCompletedAt: hasSeparateClock ? start.addingTimeInterval(2) : nil)))
+        let request = PermissionRequest(title: "B tool", summary: "Approve", affectedPath: "")
+        apply(.permissionRequested(PermissionRequested(sessionID: id, request: request, timestamp: start.addingTimeInterval(4))))
+        apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "Allowed", phase: .running,
+            timestamp: start.addingTimeInterval(5.5), resolvedRequestID: request.id, resolvedRequestIssuedAt: start.addingTimeInterval(4))))
+        for offset in [6.0, 7.0] {
+            apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "B done", timestamp: start.addingTimeInterval(offset))))
+        }
+        #expect(recorder.completionCount == 2)
+    }
+
     @Test
     func attachmentReadCannotOverwriteAnUnidentifiedPrompt() throws {
         let start = Date(timeIntervalSince1970: 10_000)
