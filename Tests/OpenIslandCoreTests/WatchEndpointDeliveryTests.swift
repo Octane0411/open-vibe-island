@@ -5,6 +5,24 @@ import Testing
 @testable import OpenIslandCore
 
 struct WatchEndpointDeliveryTests {
+    @Test(arguments: ["missing", "present", "eof"])
+    func receiveRequiresTheRequestedMarker(scenario: String) throws {
+        var descriptors: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors) == 0)
+        defer { close(descriptors[0]); close(descriptors[1]) }
+        let contents = "event: sessionCompleted\n\n"
+        try writeAll(Data(contents.utf8), to: descriptors[0])
+        try #require(shutdown(descriptors[0], SHUT_WR) == 0)
+        if scenario == "missing" {
+            #expect(throws: POSIXError(.ECONNRESET)) {
+                try receiveWatchBytes(from: descriptors[1], until: "delivery-barrier")
+            }
+        } else {
+            let marker: String? = scenario == "present" ? "sessionCompleted\n\n" : nil
+            #expect(try receiveWatchBytes(from: descriptors[1], until: marker) == contents)
+        }
+    }
+
     @Test(arguments: ["completion", "permission", "question"])
     func disconnectedEventsRemainDeliverableAndConnectedDuplicatesAreSuppressed(kind: String) throws {
         let endpoint = WatchHTTPEndpoint()
@@ -105,7 +123,10 @@ private func receiveWatchBytes(from descriptor: Int32, until marker: String?) th
             if errno == EINTR { continue }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        if count == 0 { return String(decoding: data, as: UTF8.self) }
+        if count == 0 {
+            guard marker == nil else { throw POSIXError(.ECONNRESET) }
+            return String(decoding: data, as: UTF8.self)
+        }
         data.append(contentsOf: buffer.prefix(count))
         let text = String(decoding: data, as: UTF8.self)
         if let marker, text.contains(marker) { return text }

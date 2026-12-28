@@ -3,6 +3,53 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: [false, true], [-1.0, 0.0, 1.0])
+    func replayedStartPreservesOnlyNewerWaitingState(isQuestion: Bool, requestOffset: Double) throws {
+        let startedAt = Date(timeIntervalSince1970: 10_000)
+        var ended = AgentSession(id: "replayed-start", title: "Codex", tool: .codex,
+            origin: .live, attachmentState: .detached, phase: .completed,
+            summary: "Ended", updatedAt: startedAt.addingTimeInterval(-2))
+        ended.isSessionEnded = true
+        ended.isHookManaged = true
+        ended.isProcessAlive = false
+        ended.processNotSeenCount = 7
+        var state = SessionState(sessions: [ended])
+        let requestAt = startedAt.addingTimeInterval(requestOffset)
+        let request: AgentEvent = isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: ended.id,
+                prompt: QuestionPrompt(title: "Choose", options: ["Yes"], isStatusPlaceholder: true), timestamp: requestAt))
+            : .permissionRequested(PermissionRequested(sessionID: ended.id,
+                request: PermissionRequest(title: "Approve", summary: "Current tool", affectedPath: "", isStatusPlaceholder: true), timestamp: requestAt))
+        state.apply(request)
+        let waiting = try #require(state.session(id: ended.id))
+        let start = AgentEvent.replayed(.sessionStarted(SessionStarted(sessionID: ended.id,
+            title: "Restored", tool: .codex, origin: .live, initialPhase: .running,
+            summary: "Started", timestamp: startedAt)))
+        #expect(state.accepts(start))
+        state.apply(start)
+        let restored = try #require(state.session(id: ended.id))
+        if requestOffset > 0 {
+            #expect(restored.phase == waiting.phase)
+            #expect(restored.summary == waiting.summary)
+            #expect(restored.permissionRequest == waiting.permissionRequest)
+            #expect(restored.questionPrompt == waiting.questionPrompt)
+            #expect(restored.actionableRequestAt == requestAt)
+        } else {
+            #expect(restored.phase == .running)
+            #expect(restored.summary == "Started")
+            #expect(restored.actionableRequestID == nil)
+            #expect(restored.actionableRequestAt == nil)
+        }
+        #expect(restored.updatedAt == max(startedAt, requestAt))
+        #expect(restored.lastActivityAt == startedAt)
+        #expect(restored.lastCompletionAt == ended.lastCompletionAt)
+        #expect(!restored.isSessionEnded)
+        #expect(!restored.isProcessAlive)
+        #expect(restored.attachmentState == .detached)
+        #expect(restored.processNotSeenCount == 7)
+        #expect(restored.isHookManaged)
+    }
+
     @Test(arguments: [false, true])
     func unidentifiedBoundarySurvivesPartialContextAndWire(isStatus: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)

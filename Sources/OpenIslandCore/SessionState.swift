@@ -296,6 +296,17 @@ public struct SessionState: Equatable, Sendable {
                 session.processNotSeenCount = previous?.processNotSeenCount ?? 0
                 if let previous {
                     session.updatedAt = max(previous.updatedAt, payload.timestamp)
+                    if previous.phase.requiresAttention, previous.actionableRequestID != nil,
+                       let requestAt = previous.actionableRequestAt, requestAt > payload.timestamp {
+                        // Status placeholders do not advance lifecycle clocks.
+                        // A retained start can reopen that lifecycle while a
+                        // later waiting observation still owns the controls.
+                        session.phase = previous.phase
+                        session.summary = previous.summary
+                        session.permissionRequest = previous.permissionRequest
+                        session.questionPrompt = previous.questionPrompt
+                        session.actionableRequestAt = requestAt
+                    }
                     let latestSignal = [
                         previous.lastActivityAt, previous.lastCompletionAt,
                         previous.lastHeartbeatAt, previous.heartbeatReconnectStartedAt,

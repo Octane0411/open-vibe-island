@@ -71,6 +71,9 @@ monitoring. Accepted events still update session state, and live bridge events
 retain their monitoring updates. Replayed starts preserve existing attachment,
 process-alive values and polling counters. Replaying a start keeps the maximum of
 the existing display timestamp and the event timestamp, preserving list ordering.
+A waiting request observed after the retained start keeps its controls, summary,
+phase, and actionable timestamp even when it is a status placeholder that does
+not advance lifecycle clocks.
 A start strictly newer than the known
 lifecycle and heartbeat signals reopens an ended lifecycle. For Pi/OMP, its original
 timestamp becomes the heartbeat anchor so later live heartbeats can resume without
@@ -166,8 +169,8 @@ requires durable delivery tracking, which is outside the session-ordering change
 A local denial or app-server completion cannot suppress the first Watch
 completion. A delayed completion for the current turn may notify without
 replacing newer local state; earlier turns and dismissed sessions are excluded.
-Accepted resolution events also retire the corresponding Watch requests.
-Correlated resolutions retire only their UUID, including accepted action events.
+Accepted resolution events retire the session's Watch requests, including older
+requests superseded by the accepted state transition.
 An action denial is request cleanup, so it neither sends a turn-completion notice
 nor records completion history; the subsequent final reply still notifies once.
 When lifecycle freshness rejects a correlated resolution, the relay still retires

@@ -28,20 +28,22 @@ struct WatchNotificationRelayTests {
         #expect(relay.pendingRequestCountForTests() == 0)
     }
 
-    @Test(arguments: ["cleanup", "running", "completion"])
-    func acceptedResolutionRetiresOnlyItsRequest(kind: String) {
+    @Test(arguments: ["cleanup", "running", "completion"], [false, true])
+    func acceptedAndRejectedResolutionsPreserveTheirCleanupScope(kind: String, newerRequest: Bool) {
         let start = Date(timeIntervalSince1970: 10_000)
         let first = PermissionRequest(title: "First", summary: "A", affectedPath: "")
         let second = PermissionRequest(title: "Second", summary: "B", affectedPath: "")
         let session = AgentSession(id: "accepted-cleanup", title: "Claude", tool: .claudeCode,
-            phase: .waitingForApproval, summary: "First", updatedAt: start, permissionRequest: first)
+            phase: .waitingForApproval, summary: "Current", updatedAt: start.addingTimeInterval(newerRequest ? 1 : 0),
+            permissionRequest: newerRequest ? second : first)
         var state = SessionState(sessions: [session])
         let recorder = WatchEventRecorder()
         let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
-        for request in [first, second] {
-            relay.notifyEvent(.permissionRequested(PermissionRequested(sessionID: session.id, request: request, timestamp: start)), session: session)
+        for (request, offset) in [(first, 0.0), (second, newerRequest ? 1.0 : -1.0)] {
+            relay.notifyEvent(.permissionRequested(PermissionRequested(sessionID: session.id,
+                request: request, timestamp: start.addingTimeInterval(offset))), session: session)
         }
-        let at = start.addingTimeInterval(1)
+        let at = start.addingTimeInterval(2)
         let event: AgentEvent
         if kind == "completion" {
             event = .sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Denied", timestamp: at,
@@ -53,12 +55,19 @@ struct WatchNotificationRelayTests {
             event = .actionableStateResolved(ActionableStateResolved(sessionID: session.id, summary: "Resolved", timestamp: at,
                 resolvedRequestID: first.id, resolvedRequestIssuedAt: start))
         }
-        #expect(state.accepts(event))
-        state.apply(event)
-        relay.notifyEvent(event, session: state.session(id: session.id))
-        relay.notifyEvent(event, session: state.session(id: session.id))
-        #expect(recorder.resolvedIDs == [first.id.uuidString])
-        #expect(relay.pendingRequestCountForTests(sessionID: session.id) == 1)
+        #expect(state.accepts(event) == !newerRequest)
+        for _ in 0..<2 {
+            if state.accepts(event) {
+                state.apply(event)
+                relay.notifyEvent(event, session: state.session(id: session.id))
+            } else {
+                state.applyRejectedEvent(event)
+                relay.resolvePendingRequest(sessionID: session.id, requestID: first.id)
+            }
+        }
+        let expectedIDs = newerRequest ? [first.id.uuidString] : [first.id.uuidString, second.id.uuidString]
+        #expect(Set(recorder.resolvedIDs) == Set(expectedIDs))
+        #expect(relay.pendingRequestCountForTests(sessionID: session.id) == (newerRequest ? 1 : 0))
         #expect(recorder.completionCount == 0)
     }
 
