@@ -8,7 +8,7 @@ import OpenIslandCore
 struct AppModelSessionListTests {
     @Test
     func replayedQuestionDoesNotReopenOrReviveDismissedSession() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.suppressFrontmostNotifications = false
         let now = Date.now
         var session = AgentSession(id: "dismissed-replay", title: "Dismissed", tool: .hermes,
@@ -26,7 +26,7 @@ struct AppModelSessionListTests {
 
     @Test
     func delayedRolloutReplyReachesAppWithoutRepeatingCompletionNotification() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.suppressFrontmostNotifications = false
         let now = Date.now
         model.state = SessionState(sessions: [AgentSession(
@@ -48,7 +48,7 @@ struct AppModelSessionListTests {
 
     @Test
     func discoveryAdoptsLifecycleClocksAlongsideItsPhase() throws {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let now = Date(timeIntervalSince1970: 10_000)
         model.state = SessionState(sessions: [AgentSession(
             id: "discovered-clock", title: "Old", tool: .codex, phase: .completed,
@@ -66,7 +66,7 @@ struct AppModelSessionListTests {
 
     @Test(arguments: [false, true])
     func delayedHookContextReachesAppOnlyForLiveDelivery(isReplay: Bool) throws {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.suppressFrontmostNotifications = false
         let now = Date.now
         let session = AgentSession(
@@ -109,7 +109,7 @@ struct AppModelSessionListTests {
 
     @Test
     func completionReplayNotifiesOnceAfterPreviouslyCompletedTurn() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.suppressFrontmostNotifications = false
         let now = Date.now
         let previous = AgentSession(
@@ -139,7 +139,7 @@ struct AppModelSessionListTests {
 
     @Test
     func contextRestorationDoesNotMarkExistingSessionAlive() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         var session = AgentSession(
             id: "context-only", title: "Existing", tool: .hermes,
             attachmentState: .detached, phase: .completed,
@@ -188,7 +188,7 @@ struct AppModelSessionListTests {
     @Test
     func islandListSessionsOnlyIncludeLiveAttachedSessions() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         var liveSession = AgentSession(
             id: "live-session",
@@ -248,7 +248,7 @@ struct AppModelSessionListTests {
     @Test
     func islandListDeduplicatesSessionsSharingTheSameLiveGhosttyTerminal() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         var runningLive = AgentSession(
             id: "running-live",
@@ -321,7 +321,7 @@ struct AppModelSessionListTests {
     @Test
     func islandListKeepsDistinctCodexAppThreadsInTheSameWorkspace() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         var firstThread = AgentSession(
             id: "codex-app-thread-1",
@@ -372,7 +372,7 @@ struct AppModelSessionListTests {
     @Test
     func sessionBootstrapPlaceholderAppearsWhileStartupResolutionIsPending() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.isResolvingInitialLiveSessions = true
         model.state = SessionState(
             sessions: [
@@ -396,7 +396,7 @@ struct AppModelSessionListTests {
     @Test
     func sessionBootstrapPlaceholderClearsOnceALiveSessionIsConfirmed() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.isResolvingInitialLiveSessions = true
 
         var liveSession = AgentSession(
@@ -420,7 +420,7 @@ struct AppModelSessionListTests {
     @Test
     func freshCompletedSessionsSortAheadOfV8StaleCompletedSessions() {
         let now = Date()
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         var staleCompleted = AgentSession(
             id: "stale-completed",
@@ -468,7 +468,7 @@ struct AppModelSessionListTests {
     @Test
     func islandSessionSectionsGroupStaleCompletedIntoIdle() {
         let now = Date()
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         // Write and read through an explicit display profile: the implicit
         // setters resolve against the machine's real screen, which flips from
         // .topBar to .notch mid-test on notched MacBooks.
@@ -500,7 +500,7 @@ struct AppModelSessionListTests {
     @Test
     func islandSessionSectionsKeepCompletedInDoneWhenStaleThresholdIsNever() {
         let now = Date()
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.updateAppearancePreferences(for: .topBar) {
             $0.sessionGroup = .state
             $0.completedStaleThreshold = .never
@@ -518,7 +518,7 @@ struct AppModelSessionListTests {
     @Test
     func islandSessionListCanSortByLastUpdate() {
         let now = Date()
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.updateAppearancePreferences(for: .topBar) {
             $0.sessionSort = .lastUpdate
         }
@@ -536,7 +536,7 @@ struct AppModelSessionListTests {
 
     @Test
     func islandAppearancePreferencesPersistPerDisplayProfile() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.updateAppearancePreferences(for: .notch) {
             $0.usageDisplay = .hidden
             $0.sessionGroup = .state
@@ -562,7 +562,7 @@ struct AppModelSessionListTests {
         #expect(model.islandSessionStateIndicator == .tint)
         #expect(model.completedStaleThreshold == .never)
 
-        let reloaded = AppModel()
+        let reloaded = AppModel(sessionPersistenceEnabled: false)
         reloaded.overlayPlacementDiagnostics = placementDiagnostics(mode: .notch)
         #expect(reloaded.islandUsageDisplay == .hidden)
         #expect(reloaded.islandSessionGroup == .state)
@@ -621,7 +621,7 @@ struct AppModelSessionListTests {
     @Test
     func rolloutEventsDoNotPromoteRecoveredSessionsToAttachedDuringColdStart() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.isResolvingInitialLiveSessions = true
         model.state = SessionState(
             sessions: [
@@ -659,7 +659,7 @@ struct AppModelSessionListTests {
     @Test
     func bridgeEventsStillPromoteSessionsToAttached() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.state = SessionState(
             sessions: [
                 AgentSession(
@@ -695,7 +695,7 @@ struct AppModelSessionListTests {
     @Test
     func rolloutCompletionDoesNotPresentNotificationDuringColdStart() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.isResolvingInitialLiveSessions = true
         model.notchStatus = .closed
         model.notchOpenReason = nil
@@ -735,6 +735,7 @@ struct AppModelSessionListTests {
     func bridgeNotificationIsSuppressedWhenSessionIsAlreadyFrontmost() async throws {
         let now = Date(timeIntervalSince1970: 2_000)
         let model = AppModel(
+            sessionPersistenceEnabled: false,
             isNotificationSessionAlreadyFrontmost: { session in
                 session.id == "frontmost-session"
             }
@@ -786,6 +787,7 @@ struct AppModelSessionListTests {
     func bridgeNotificationStillPresentsWhenSessionIsNotFrontmost() async throws {
         let now = Date(timeIntervalSince1970: 2_000)
         let model = AppModel(
+            sessionPersistenceEnabled: false,
             isNotificationSessionAlreadyFrontmost: { _ in false }
         )
         model.notchStatus = .closed
@@ -836,7 +838,7 @@ struct AppModelSessionListTests {
 
     @Test
     func hoverOpenedSessionListAutoCollapsesOnPointerExit() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.notchStatus = .opened
         model.notchOpenReason = .hover
         model.islandSurface = .sessionList()
@@ -852,7 +854,7 @@ struct AppModelSessionListTests {
 
     @Test
     func closeTransitionSetsStateImmediatelyAndClearsPending() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.notchStatus = .opened
         model.notchOpenReason = .hover
         model.islandSurface = .sessionList()
@@ -868,7 +870,7 @@ struct AppModelSessionListTests {
 
     @Test
     func clickedSessionListDoesNotAutoCollapseOnPointerExit() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.notchStatus = .opened
         model.notchOpenReason = .click
         model.islandSurface = .sessionList()
@@ -885,7 +887,7 @@ struct AppModelSessionListTests {
 
     @Test
     func completionNotificationRequiresSurfaceEntryBeforePointerExitCollapse() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         // Add a completed session so autoDismissesWhenPresentedAsNotification can check phase
         model.applyTrackedEvent(
             .sessionStarted(SessionStarted(
@@ -925,7 +927,7 @@ struct AppModelSessionListTests {
 
     @Test
     func completionNotificationDefersTimedCollapseWhilePointerIsInside() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.overlay.pointerLocationProvider = { NSPoint(x: -10_000, y: -10_000) }
         model.applyTrackedEvent(
             .sessionStarted(SessionStarted(
@@ -964,7 +966,7 @@ struct AppModelSessionListTests {
 
     @Test
     func completionNotificationHoverCancelsPendingTimedCollapse() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         // Pin the pointer far outside the overlay: auto-collapse is never
         // scheduled when the machine's real cursor sits inside the expanded
         // area, which made this test depend on the host's mouse position.
@@ -998,7 +1000,7 @@ struct AppModelSessionListTests {
     @Test
     func mergeDiscoveredClaudeSessionsPreservesRegistryJumpTargetAndAddsTranscriptMetadata() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.state = SessionState(
             sessions: [
                 AgentSession(
@@ -1057,7 +1059,7 @@ struct AppModelSessionListTests {
     @Test
     func mergeDiscoveredCodexSessionsReplacesInjectedCachedInitialPromptOnly() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.state = SessionState(
             sessions: [
                 AgentSession(
@@ -1165,7 +1167,7 @@ struct AppModelSessionListTests {
     @Test
     func mergeDiscoveredCodexSessionsUpgradesUnknownDesktopJumpTarget() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.state = SessionState(sessions: [
             AgentSession(
                 id: "desktop-session",
@@ -1219,7 +1221,7 @@ struct AppModelSessionListTests {
 
     @Test
     func codexAppRediscoveryExcludesCLIRecordsWithNewTranscriptPaths() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let cliRecord = CodexTrackedSessionRecord(
             sessionID: "cli-session",
             title: "Codex · project",
@@ -1239,7 +1241,7 @@ struct AppModelSessionListTests {
 
     @Test(arguments: [false, true])
     func desktopRediscoveryPreservesLivenessUntilMonitoring(hasNewActivity: Bool) {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         var expired = AgentSession(
             id: "expired-desktop-session",
             title: "Codex · project",
@@ -1276,7 +1278,7 @@ struct AppModelSessionListTests {
 
     @Test(arguments: [false, true])
     func desktopRediscoveryPreservesPendingRequests(isQuestion: Bool) {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         var pending = AgentSession(
             id: "desktop-request", title: "Codex", tool: .codex,
             phase: isQuestion ? .waitingForAnswer : .waitingForApproval,
@@ -1303,7 +1305,7 @@ struct AppModelSessionListTests {
 
     @Test
     func codexAppRediscoveryReconcilesAlreadyIdentifiedDesktopSessions() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let now = Date(timeIntervalSince1970: 2_000)
         let existing = AgentSession(
             id: "desktop-session",
@@ -1355,7 +1357,7 @@ struct AppModelSessionListTests {
     @Test
     func mergedWithSyntheticClaudeSessionsAddsGhosttyClaudeProcessWhenNoTrackedSessionExists() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         let merged = model.monitoring.mergedWithSyntheticClaudeSessions(
             existingSessions: [],
@@ -1381,7 +1383,7 @@ struct AppModelSessionListTests {
     @Test
     func sanitizeCrossToolGhosttyJumpTargetsClearsClaudeMisbinding() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let misboundClaudeSession = AgentSession(
             id: "e45d5e87-66d0-4f67-8399-6ebc02f3d453",
             title: "Claude · open-island",
@@ -1409,7 +1411,7 @@ struct AppModelSessionListTests {
     @Test
     func mergedWithSyntheticClaudeSessionsSkipsSyntheticWhenAttachedClaudeAlreadyRepresentsGroup() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let existing = AgentSession(
             id: "e45d5e87-66d0-4f67-8399-6ebc02f3d453",
             title: "Claude · open-island",
@@ -1448,7 +1450,7 @@ struct AppModelSessionListTests {
     @Test
     func mergedWithSyntheticClaudeSessionsSkipsSyntheticWhenStaleClaudeSessionMatchesActiveProcess() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let existing = AgentSession(
             id: "e45d5e87-66d0-4f67-8399-6ebc02f3d453",
             title: "Claude · open-island-readme",
@@ -1490,7 +1492,7 @@ struct AppModelSessionListTests {
     @Test
     func mergedWithSyntheticCursorSessionsAddsCursorAgentWhenNoTrackedSessionExists() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         let merged = model.monitoring.mergedWithSyntheticCursorSessions(
             existingSessions: [],
@@ -1518,7 +1520,7 @@ struct AppModelSessionListTests {
     @Test
     func mergedWithSyntheticCursorSessionsSkipsSyntheticWhenHookSessionMatchesConversation() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let existing = AgentSession(
             id: "6f7b9f8a-2bd0-48b4-a497-9801dd191d03",
             title: "Cursor · simple-agent-lab",
@@ -1559,7 +1561,7 @@ struct AppModelSessionListTests {
     @Test
     func mergedWithSyntheticCursorSessionsDeduplicatesRepeatedConversationProcesses() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         let merged = model.monitoring.mergedWithSyntheticCursorSessions(
             existingSessions: [],
@@ -1592,7 +1594,7 @@ struct AppModelSessionListTests {
     @Test
     @MainActor
     func approvalCardMeasuredHeightClearedWhenSurfaceSessionChanges() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
 
         var sessionA = AgentSession(
             id: "approval-session-A",
@@ -1648,7 +1650,7 @@ struct AppModelSessionListTests {
     @Test
     @MainActor
     func notificationMeasuredHeightClearedWhenSameSessionCardContentChanges() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.isSoundMuted = true
 
         var session = AgentSession(
@@ -1692,7 +1694,7 @@ struct AppModelSessionListTests {
     @Test
     @MainActor
     func hoveredNotificationCardIsNotReplacedByAnotherNotification() {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         model.isSoundMuted = true
 
         var currentSession = AgentSession(
@@ -1756,7 +1758,7 @@ struct AppModelSessionListTests {
     @Test
     func recoveredSessionMatchesLiveGhosttyProcessByCWDWhenMultipleCandidatesExist() {
         let now = Date(timeIntervalSince1970: 2_000)
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let recoveredSessions = [
             AgentSession(
                 id: "e45d5e87-66d0-4f67-8399-6ebc02f3d453",

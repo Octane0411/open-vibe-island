@@ -72,7 +72,7 @@ final class AppModel {
     var selectedSessionID: String?
     let hooks = HookInstallationCoordinator()
     let overlay = OverlayUICoordinator()
-    let discovery = SessionDiscoveryCoordinator()
+    let discovery: SessionDiscoveryCoordinator
     let monitoring = ProcessMonitoringCoordinator()
     let codexAppServer = CodexAppServerCoordinator()
     let updateChecker = UpdateChecker()
@@ -675,6 +675,7 @@ final class AppModel {
     }
 
     init(
+        sessionPersistenceEnabled: Bool = true,
         terminalJumpAction: @escaping @Sendable (JumpTarget) throws -> String = { target in
             try TerminalJumpService().jump(to: target)
         },
@@ -684,6 +685,7 @@ final class AppModel {
         watchRelay: WatchNotificationRelay? = nil,
         bridgeCommandSender: (@MainActor @Sendable (BridgeCommand) async throws -> Void)? = nil
     ) {
+        self.discovery = SessionDiscoveryCoordinator(persistenceEnabled: sessionPersistenceEnabled)
         self.bridgeCommandSender = bridgeCommandSender
         self.terminalJumpAction = terminalJumpAction
         self.isNotificationSessionAlreadyFrontmost = isNotificationSessionAlreadyFrontmost
@@ -772,6 +774,10 @@ final class AppModel {
 
         codexAppServer.onEvent = { [weak self] event in
             self?.applyTrackedEvent(event, ingress: .bridge)
+        }
+        codexAppServer.onTurnIdentified = { [weak self] sessionID, turnID, previousID in
+            guard let self, self.state.identifyCodexTurn(sessionID: sessionID, turnID: turnID, replacing: previousID) else { return }
+            self.discovery.scheduleCodexSessionPersistence()
         }
         codexAppServer.onStatusMessage = { [weak self] message in
             self?.lastActionMessage = message

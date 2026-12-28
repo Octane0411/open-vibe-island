@@ -90,8 +90,12 @@ final class SessionDiscoveryCoordinator {
     @ObservationIgnored
     private var isAntigravityRegistryLoaded = false
 
-    init(antigravitySessionRegistry: AntigravitySessionRegistry = AntigravitySessionRegistry()) {
+    @ObservationIgnored
+    private let persistenceEnabled: Bool
+
+    init(antigravitySessionRegistry: AntigravitySessionRegistry = AntigravitySessionRegistry(), persistenceEnabled: Bool = true) {
         self.antigravitySessionRegistry = antigravitySessionRegistry
+        self.persistenceEnabled = persistenceEnabled
     }
 
     private var state: SessionState {
@@ -156,19 +160,19 @@ final class SessionDiscoveryCoordinator {
     /// Returns the hooksBinaryURL found during startup.
     func applyStartupDiscoveryPayload(_ payload: StartupDiscoveryPayload) {
         // Prune stale records if needed.
-        if payload.codexRecordsNeedPrune {
+        if persistenceEnabled, payload.codexRecordsNeedPrune {
             try? codexSessionStore.save(payload.codexRecords)
         }
-        if payload.claudeRecordsNeedPrune {
+        if persistenceEnabled, payload.claudeRecordsNeedPrune {
             try? claudeSessionRegistry.save(payload.claudeRecords)
         }
-        if payload.openCodeRecordsNeedPrune {
+        if persistenceEnabled, payload.openCodeRecordsNeedPrune {
             try? openCodeSessionRegistry.save(payload.openCodeRecords)
         }
-        if payload.cursorRecordsNeedPrune {
+        if persistenceEnabled, payload.cursorRecordsNeedPrune {
             try? cursorSessionRegistry.save(payload.cursorRecords)
         }
-        if payload.piRecordsNeedPrune {
+        if persistenceEnabled, payload.piRecordsNeedPrune {
             try? piSessionRegistry.save(payload.piRecords)
         }
 
@@ -607,6 +611,7 @@ final class SessionDiscoveryCoordinator {
     }
 
     func scheduleCodexSessionPersistence() {
+        guard persistenceEnabled else { return }
         codexSessionPersistenceTask?.cancel()
 
         let records = state.sessions
@@ -620,6 +625,7 @@ final class SessionDiscoveryCoordinator {
     }
 
     func scheduleClaudeSessionPersistence() {
+        guard persistenceEnabled else { return }
         claudeSessionPersistenceTask?.cancel()
 
         let prefix = syntheticClaudeSessionPrefix
@@ -640,6 +646,7 @@ final class SessionDiscoveryCoordinator {
     }
 
     func scheduleOpenCodeSessionPersistence() {
+        guard persistenceEnabled else { return }
         openCodeSessionPersistenceTask?.cancel()
 
         let records = state.sessions
@@ -657,6 +664,7 @@ final class SessionDiscoveryCoordinator {
     }
 
     func scheduleCursorSessionPersistence() {
+        guard persistenceEnabled else { return }
         cursorSessionPersistenceTask?.cancel()
 
         let records = state.sessions
@@ -675,6 +683,7 @@ final class SessionDiscoveryCoordinator {
     }
 
     func schedulePiSessionPersistence() {
+        guard persistenceEnabled else { return }
         piSessionPersistenceTask?.cancel()
         let records = state.sessions
             .filter {
@@ -691,6 +700,7 @@ final class SessionDiscoveryCoordinator {
     }
 
     func scheduleAntigravitySessionPersistence() {
+        guard persistenceEnabled else { return }
         guard isAntigravityRegistryLoaded else { return }
         antigravitySessionPersistenceTask?.cancel()
         let sessions = AntigravitySessionRegistry.recentSessions(in: state.sessions)

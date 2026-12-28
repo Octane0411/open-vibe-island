@@ -231,6 +231,20 @@ requires a completion newer than that delivery. A delayed receipt-timed start
 cannot justify sending an older or equal completion again. Only two known,
 different turn IDs can bypass completion timestamp ordering. An ID learned only
 from a repeated completion does not count as a new boundary.
+An unidentified completion does not inherit a retained turn ID when newer
+unattributed production activity exists. That activity can establish the next
+delivery; explicit matching turn IDs and repeated unidentified completions still
+deduplicate.
+
+On app-server attachment, the coordinator reads the latest turn summary and
+restores its identity for existing sessions without replacing their controls or
+inventing a production timestamp. Startup notifications wait until this identity
+sync finishes, then apply in arrival order with their original receipt times.
+Identity restoration leaves lifecycle clocks unchanged, so an older queued
+completion cannot clear a newer hook request. Disconnecting discards that queue,
+and callbacks from an older connection cannot update a replacement connection.
+The read requests one turn through `thread/turns/list`; older servers use
+`thread/read` with turns included as a compatibility fallback.
 
 When one rollout poll contains a complete new identified turn, its events include
 a running boundary before the completion. The app compares that boundary with
@@ -259,6 +273,7 @@ invented.
 flowchart LR
     Status[Codex status receipt] --> Display[Lifecycle presentation]
     Start[Identified turn boundary] --> Evidence[Completion evidence]
+    Attach[Latest turn read during attachment] --> Evidence
     Produced[Hook and rollout activity] --> Evidence
     Completion[Late completion] --> Match{Current turn or production anchor?}
     Evidence --> Match

@@ -307,6 +307,29 @@ public final class CodexAppServerClient: @unchecked Sendable {
         return threads
     }
 
+    /// Read one turn summary instead of loading a thread's entire history.
+    /// Older servers without turn pagination use the existing read protocol.
+    public func latestTurn(threadID: String) async throws -> CodexTurn? {
+        struct Params: Encodable {
+            let threadId: String
+            let limit = 1
+            let sortDirection = "desc"
+        }
+        struct Page: Decodable { let data: [CodexTurn] }
+        do {
+            let data = try await sendRequest(method: "thread/turns/list", params: Params(threadId: threadID))
+            return try JSONDecoder().decode(Page.self, from: data).data.first
+        } catch CodexAppServerError.rpcError {
+            struct ReadParams: Encodable {
+                let threadId: String
+                let includeTurns = true
+            }
+            struct ReadResult: Decodable { let thread: CodexThread }
+            let data = try await sendRequest(method: "thread/read", params: ReadParams(threadId: threadID))
+            return try JSONDecoder().decode(ReadResult.self, from: data).thread.turns?.last
+        }
+    }
+
     static func decodeLoadedThreadListResponse(_ data: Data) throws -> (ids: [String], threads: [CodexThread], nextCursor: String?) {
         struct Result: Decodable {
             let data: [String]
