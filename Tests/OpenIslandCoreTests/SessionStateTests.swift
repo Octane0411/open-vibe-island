@@ -5,6 +5,68 @@ import Testing
 
 /// Regression coverage for core session lifecycle and visibility behavior.
 struct SessionStateTests {
+    @Test(arguments: [false, true], [
+        "old-cleanup", "old-running", "old-completion",
+        "old-equal-cleanup", "old-equal-running", "old-equal-completion",
+        "same-cleanup", "same-running", "same-completion",
+        "exact-cleanup", "exact-running", "exact-completion",
+        "stale-exact-cleanup", "stale-exact-running", "stale-exact-completion",
+    ])
+    func cleanupCannotResolveANewerTurnPlaceholder(isQuestion: Bool, scenario: String) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let id = "placeholder-turn"
+        var state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+            phase: .running, summary: "A working", updatedAt: start)])
+        let oldRequest = PermissionRequest(title: "A permission", summary: "A", affectedPath: "")
+        let oldIssuedAt = start.addingTimeInterval(scenario.hasPrefix("old-equal") ? 12 : 10)
+        state.apply(.permissionRequested(PermissionRequested(sessionID: id, request: oldRequest,
+            timestamp: oldIssuedAt)))
+        state.apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
+            timestamp: start.addingTimeInterval(12), codexTurnID: "A")))
+        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "B started", phase: .running,
+            timestamp: start.addingTimeInterval(12.5), isStatusObservation: true, codexTurnID: "B", startsNewTurn: true)))
+        if isQuestion {
+            state.apply(.questionAsked(QuestionAsked(sessionID: id,
+                prompt: QuestionPrompt(title: "B question", options: ["Yes"], isStatusPlaceholder: true),
+                timestamp: start.addingTimeInterval(13))))
+        } else {
+            state.apply(.permissionRequested(PermissionRequested(sessionID: id,
+                request: PermissionRequest(title: "B permission", summary: "B", affectedPath: "", isStatusPlaceholder: true),
+                timestamp: start.addingTimeInterval(13))))
+        }
+        let before = try #require(state.session(id: id))
+        let exact = scenario.contains("exact")
+        let stale = scenario.hasPrefix("stale")
+        let requestID = exact ? try #require(before.actionableRequestID) : oldRequest.id
+        let issuedAt = scenario.hasPrefix("same") ? start.addingTimeInterval(12.75) : oldIssuedAt
+        let deliveredAt = start.addingTimeInterval(stale ? 11 : 14)
+        let event: AgentEvent
+        if scenario.hasSuffix("running") {
+            event = .activityUpdated(SessionActivityUpdated(sessionID: id, summary: "Resolved", phase: .running,
+                timestamp: deliveredAt, resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt))
+        } else if scenario.hasSuffix("completion") {
+            event = .sessionCompleted(SessionCompleted(sessionID: id, summary: "Resolved", timestamp: deliveredAt,
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt))
+        } else {
+            event = .actionableStateResolved(ActionableStateResolved(sessionID: id, summary: "Resolved",
+                timestamp: deliveredAt, resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt))
+        }
+        state.apply(.replayed(event))
+        let after = try #require(state.session(id: id))
+        if scenario.hasPrefix("old") {
+            #expect(after == before)
+        } else {
+            #expect(after.actionableRequestID == nil)
+            #expect(after.phase == (!stale && scenario.hasSuffix("completion") ? .completed : .running))
+            #expect(after.updatedAt == (stale ? before.updatedAt : deliveredAt))
+            #expect(after.summary == (stale ? before.summary : "Resolved"))
+            if stale {
+                #expect(after.lastActivityAt == before.lastActivityAt)
+                #expect(after.lastCompletionAt == before.lastCompletionAt)
+            }
+        }
+    }
+
     @Test(arguments: [false, true])
     func lateAttributedEvidenceStillRejectsAnOlderBoundary(isCompletion: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)
