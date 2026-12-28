@@ -5,6 +5,90 @@ import OpenIslandCore
 
 @MainActor
 struct CodexAppServerCoordinatorTests {
+    private func loadedThread(_ id: String) throws -> CodexThread {
+        try JSONDecoder().decode(CodexThread.self, from: JSONSerialization.data(withJSONObject: [
+            "id": id, "cwd": "/tmp/project", "preview": "Working", "modelProvider": "openai",
+            "createdAt": 0, "updatedAt": 0, "ephemeral": false, "status": ["type": "active"]
+        ]))
+    }
+
+    @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [false, true])
+    func delayedListingRetainsWaitingAcrossDeadline(flag: String, arrivesAfterExpiry: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "known", title: "Known", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let coordinator = CodexAppServerCoordinator()
+        var now = ContinuousClock.now
+        coordinator.synchronizationNow = { now }
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        let waiting = try JSONDecoder().decode(CodexThreadStatus.self,
+            from: JSONSerialization.data(withJSONObject: ["type": "active", "activeFlags": [flag]]))
+        coordinator.beginThreadSynchronization(at: start)
+        coordinator.handleNotification(.threadClosed(threadId: "known"), at: start.addingTimeInterval(1))
+        if !arrivesAfterExpiry {
+            coordinator.handleNotification(.threadStatusChanged(threadId: "late", status: waiting), at: start.addingTimeInterval(2))
+        }
+        now = now.advanced(by: .seconds(5))
+        coordinator.expireSynchronizationIfNeeded()
+        #expect(state.session(id: "known")?.isSessionEnded == true)
+        if arrivesAfterExpiry {
+            coordinator.handleNotification(.threadStatusChanged(threadId: "late", status: waiting), at: start.addingTimeInterval(6))
+        }
+        #expect(state.session(id: "late") == nil)
+        coordinator.applyLoadedThreads([try loadedThread("late")])
+        let session = try #require(state.session(id: "late"))
+        #expect(session.actionableRequestIsStatusPlaceholder)
+        #expect(session.phase == (flag == "waitingOnApproval" ? .waitingForApproval : .waitingForAnswer))
+        #expect(session.actionableRequestAt == start.addingTimeInterval(arrivesAfterExpiry ? 6 : 2))
+        let expected = state
+        coordinator.finishThreadSynchronization()
+        #expect(state == expected)
+    }
+
+    @Test(arguments: [false, true])
+    func delayedListingPreservesCloseAndNewerHook(hasNewHook: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState()
+        let coordinator = CodexAppServerCoordinator()
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        coordinator.beginThreadSynchronization(at: start)
+        coordinator.handleNotification(.threadClosed(threadId: "late"), at: start.addingTimeInterval(2))
+        coordinator.finishThreadSynchronization()
+        if hasNewHook {
+            state.apply(.sessionStarted(SessionStarted(sessionID: "late", title: "Codex", tool: .codex,
+                summary: "Hook session", timestamp: start)))
+            state.apply(.permissionRequested(PermissionRequested(sessionID: "late",
+                request: PermissionRequest(title: "Approve", summary: "Tool", affectedPath: ""),
+                timestamp: start.addingTimeInterval(1))))
+        }
+        let before = state.session(id: "late")
+        coordinator.applyLoadedThreads([try loadedThread("late")])
+        if hasNewHook { #expect(state.session(id: "late") == before) }
+        else { #expect(state.session(id: "late")?.isSessionEnded == true) }
+    }
+
+    @Test(arguments: [false, true])
+    func uncreatedObservationsAreDiscardedOnDisconnectOrOverflow(overflow: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState()
+        let coordinator = CodexAppServerCoordinator()
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        coordinator.beginThreadSynchronization(at: start)
+        coordinator.finishThreadSynchronization()
+        for _ in 0..<(overflow ? 1025 : 1) {
+            coordinator.handleNotification(.threadClosed(threadId: "late"), at: start.addingTimeInterval(1))
+        }
+        if !overflow { coordinator.disconnect() }
+        coordinator.beginThreadSynchronization(at: start.addingTimeInterval(2))
+        coordinator.applyLoadedThreads([try loadedThread("late")])
+        coordinator.finishThreadSynchronization()
+        #expect(state.session(id: "late")?.phase == .running)
+        #expect(state.session(id: "late")?.isSessionEnded == false)
+    }
+
     @Test
     func queuedIdleCanFinishTheRequestItObserved() throws {
         let start = Date(timeIntervalSince1970: 10_000)
@@ -29,6 +113,8 @@ struct CodexAppServerCoordinatorTests {
         coordinator.synchronizationNow = { now }
         var events: [AgentEvent] = []
         var identities = 0
+        coordinator.sessionLookup = { AgentSession(id: $0, title: "Known", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: .distantPast) }
         coordinator.onEvent = { events.append($0) }
         coordinator.onTurnIdentified = { _, _, _ in identities += 1 }
         coordinator.beginThreadSynchronization()

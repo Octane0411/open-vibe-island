@@ -2412,7 +2412,7 @@ private func nextEvent(
         throw SessionStateTestError.streamEnded
     }
 
-    return event
+    return event.originalEvent
 }
 
 private extension AgentEvent {

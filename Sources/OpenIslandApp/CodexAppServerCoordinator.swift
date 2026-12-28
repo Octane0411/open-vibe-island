@@ -38,7 +38,13 @@ final class CodexAppServerCoordinator {
     private var synchronizationStartedAt: Date?
 
     @ObservationIgnored
-    private var deferredNotifications: [(notification: CodexAppServerNotification, receivedAt: Date, requestID: UUID?)] = []
+    private var deferredNotifications: [DeferredNotification] = []
+
+    private typealias DeferredNotification = (notification: CodexAppServerNotification, receivedAt: Date, requestID: UUID?)
+    @ObservationIgnored private var awaitingThreadListing = false
+    @ObservationIgnored private var uncreatedSessionNotifications: [String: [DeferredNotification]] = [:]
+    @ObservationIgnored private var uncreatedNotificationCount = 0
+    private static let notificationLimit = 1024
 
     @ObservationIgnored private var synchronizationGeneration = UUID()
     @ObservationIgnored private var synchronizationDeadline: ContinuousClock.Instant?
@@ -132,6 +138,7 @@ final class CodexAppServerCoordinator {
                 self.synchronizationDeadline = nil
                 self.synchronizationGeneration = UUID()
                 self.deferredNotifications.removeAll()
+                self.clearUncreatedNotifications()
                 self.isSynchronizingThreads = false
                 self.synchronizationStartedAt = nil
                 self.connectionGeneration = UUID()
@@ -153,6 +160,7 @@ final class CodexAppServerCoordinator {
         synchronizationDeadline = nil
         retryAfter = nil
         deferredNotifications.removeAll()
+        clearUncreatedNotifications()
         isSynchronizingThreads = false
         synchronizationStartedAt = nil
         connectTask?.cancel()
@@ -166,7 +174,18 @@ final class CodexAppServerCoordinator {
 
     private func syncLoadedThreads() async throws {
         guard let client else { return }
+        let generation = connectionGeneration
         let threads = try await client.listLoadedThreads()
+        guard generation == connectionGeneration, !Task.isCancelled else { return }
+        applyLoadedThreads(threads)
+        for thread in threads where !thread.ephemeral {
+            guard !Task.isCancelled, isSynchronizingThreads, let deadline = synchronizationDeadline,
+                  synchronizationNow() < deadline else { break }
+            try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id, deadline: deadline) }
+        }
+    }
+
+    func applyLoadedThreads(_ threads: [CodexThread]) {
         var created = 0
         for thread in threads where !thread.ephemeral {
             // Preserve existing sessions: re-emitting sessionStarted
@@ -177,12 +196,10 @@ final class CodexAppServerCoordinator {
                 emitSessionStarted(from: thread, at: synchronizationStartedAt ?? .now)
                 created += 1
             }
+            flushUncreatedNotifications(for: thread.id)
         }
-        for thread in threads where !thread.ephemeral {
-            guard !Task.isCancelled, isSynchronizingThreads, let deadline = synchronizationDeadline,
-                  synchronizationNow() < deadline else { break }
-            try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id, deadline: deadline) }
-        }
+        clearUncreatedNotifications()
+        if !isSynchronizingThreads { synchronizationStartedAt = nil }
         if created > 0 {
             onStatusMessage?("Synced \(created) new Codex thread(s) from app-server.")
         }
@@ -219,6 +236,7 @@ final class CodexAppServerCoordinator {
         let deadline = synchronizationNow().advanced(by: .seconds(5))
         synchronizationDeadline = deadline
         isSynchronizingThreads = true
+        awaitingThreadListing = true
         synchronizationStartedAt = timestamp
         let sleep = synchronizationSleep
         synchronizationTimer = Task { [weak self] in
@@ -241,18 +259,51 @@ final class CodexAppServerCoordinator {
         synchronizationTimer?.cancel()
         synchronizationTimer = nil
         isSynchronizingThreads = false
-        synchronizationStartedAt = nil
+        if !awaitingThreadListing { synchronizationStartedAt = nil }
         let notifications = deferredNotifications
         deferredNotifications.removeAll()
+        let generation = connectionGeneration
         for entry in notifications {
-            if let id = notificationSessionID(entry.notification),
-               let session = sessionLookup?(id),
-               let requestID = session.actionableRequestID,
-               !session.actionableRequestIsStatusPlaceholder,
-               requestID != entry.requestID,
-               isDestructive(entry.notification) { continue }
-            handleNotification(entry.notification, at: entry.receivedAt)
+            guard generation == connectionGeneration else { break }
+            applyDeferredNotification(entry)
         }
+    }
+
+    private func applyDeferredNotification(_ entry: DeferredNotification) {
+        if let id = notificationSessionID(entry.notification),
+           let session = sessionLookup?(id),
+           let requestID = session.actionableRequestID,
+           !session.actionableRequestIsStatusPlaceholder,
+           requestID != entry.requestID,
+           isDestructive(entry.notification) { return }
+        handleNotification(entry.notification, at: entry.receivedAt)
+    }
+
+    private func clearUncreatedNotifications() {
+        awaitingThreadListing = false
+        uncreatedSessionNotifications.removeAll()
+        uncreatedNotificationCount = 0
+    }
+
+    private func flushUncreatedNotifications(for id: String) {
+        guard sessionLookup?(id) != nil,
+              let entries = uncreatedSessionNotifications.removeValue(forKey: id) else { return }
+        uncreatedNotificationCount -= entries.count
+        let generation = connectionGeneration
+        for entry in entries {
+            guard generation == connectionGeneration else { break }
+            applyDeferredNotification(entry)
+        }
+    }
+
+    private func hasNotificationCapacity() -> Bool {
+        guard deferredNotifications.count + uncreatedNotificationCount < Self.notificationLimit else {
+            disconnect()
+            deferConnectionRetry()
+            onStatusMessage?("Codex startup notification limit exceeded. Reconnecting.")
+            return false
+        }
+        return true
     }
 
     private func notificationSessionID(_ notification: CodexAppServerNotification) -> String? {
@@ -281,15 +332,28 @@ final class CodexAppServerCoordinator {
         default: break
         }
         if isSynchronizingThreads {
+            guard hasNotificationCapacity() else { return }
             let requestID = notificationSessionID(notification).flatMap { sessionLookup?($0)?.actionableRequestID }
             deferredNotifications.append((notification, timestamp, requestID))
             return
+        }
+        // Known sessions are released at the deadline. Unknown sessions need
+        // their listing snapshot before the reducer can consume observations.
+        if let id = notificationSessionID(notification) {
+            if case .threadStarted = notification {} else if awaitingThreadListing, sessionLookup?(id) == nil {
+                guard hasNotificationCapacity() else { return }
+                uncreatedSessionNotifications[id, default: []].append((notification, timestamp, nil))
+                uncreatedNotificationCount += 1
+                return
+            }
+            flushUncreatedNotifications(for: id)
         }
         switch notification {
         case .threadStarted(let thread):
             guard !thread.ephemeral else { return }
             guard sessionLookup?(thread.id) == nil else { return }
             emitSessionStarted(from: thread, at: timestamp)
+            flushUncreatedNotifications(for: thread.id)
 
         case .threadStatusChanged(let threadId, let status):
             for event in CodexAppServerStatusReducer.events(
