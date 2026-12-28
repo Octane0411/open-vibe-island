@@ -324,6 +324,7 @@ final class SessionDiscoveryCoordinator {
             merged.jumpTarget = existing.jumpTarget ?? discovered.jumpTarget
         }
         merged.codexMetadata = mergeCodexMetadata(existing.codexMetadata, discovered.codexMetadata)
+        merged.codexMetadataUpdatedAt = [existing.codexMetadataUpdatedAt, discovered.codexMetadataUpdatedAt].compactMap { $0 }.max()
         merged.claudeMetadata = mergeClaudeMetadata(existing.claudeMetadata, discovered.claudeMetadata)
         merged.openCodeMetadata = mergeOpenCodeMetadata(existing.openCodeMetadata, discovered.openCodeMetadata)
         merged.cursorMetadata = mergeCursorMetadata(existing.cursorMetadata, discovered.cursorMetadata)
