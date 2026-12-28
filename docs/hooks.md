@@ -63,6 +63,8 @@ if sending fails. Notification cards stay open until a send succeeds and show a
 localized error beside the actions when sending fails. Retrying clears the error;
 resolution or request replacement removes it. Feedback belongs to a particular
 request and send attempt, so a late result cannot alter a newer card or retry.
+Correlated denials close the pending action without presenting a second Mac
+completion notification or playing its notification sound.
 Approval and answer commands carry the UUID of the request displayed on the
 island or Watch. The bridge compares it with the retained helper's request, or
 with current state when no helper exists, before resolving anything. Missing IDs,
@@ -187,6 +189,9 @@ different turn may reopen the session. Running snapshots from the same completed
 remain suppressed, and repeated completions remain deduplicated. The boundary
 carries its original start time separately from the final snapshot timestamp,
 so an initial poll of an already notified turn cannot invent newer activity.
+Completion, abort, and terminal-failure records retain their production timestamp
+separately too. Trailing records may advance display time but cannot move that
+completion cutoff in discovery or in emitted completion evidence.
 If tail loading finds a turn ID without its start, the watcher searches backward
 for the matching start record. It reads at most 4 MiB per poll in 64 KiB chunks
 and retains at most 1 MiB of a split line. Searches continue on later polls even

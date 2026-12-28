@@ -3,6 +3,60 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: ["task_complete", "turn_aborted", "agent_message", "token_count"])
+    func trailingRecordsPreserveProductionCompletionTime(kind: String) throws {
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        var snapshot = CodexRolloutReducer.snapshot(for: [
+            rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "A"]),
+            rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg", payload: [
+                "type": kind, "turn_id": "A", "message": "You've hit your usage limit.", "last_agent_message": "Done",
+                "rate_limits": ["rate_limit_reached_type": "tokens"],
+            ]),
+            rolloutLine(timestamp: "2026-11-02T01:00:04Z", type: "event_msg", payload: ["type": "exec_command_end"]),
+        ])
+        #expect(snapshot.isCompleted)
+        #expect(snapshot.turnCompletedAt == start.addingTimeInterval(1))
+        #expect(snapshot.updatedAt == start.addingTimeInterval(4))
+        var state = SessionState(sessions: [AgentSession(id: "production-completion", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        for event in CodexRolloutReducer.events(from: nil, to: snapshot, sessionID: "production-completion", transcriptPath: "/tmp/test") {
+            var bytes = try BridgeCodec.encodeLine(.event(event))
+            var cursor = 0
+            for envelope in try BridgeCodec.decodeLines(from: &bytes, scanCursor: &cursor) {
+                if case let .event(decoded) = envelope { state.apply(decoded) }
+            }
+        }
+        #expect(state.session(id: "production-completion")?.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
+        #expect(state.session(id: "production-completion")?.updatedAt == start.addingTimeInterval(4))
+        for boundary in ["user_message", "task_started"] {
+            var resumed = snapshot
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:05Z", type: "event_msg",
+                payload: ["type": boundary, "message": "Next", "turn_id": "B"]), to: &resumed)
+            #expect(resumed.turnCompletedAt == nil)
+            #expect(!resumed.isCompleted)
+        }
+        CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:06Z", type: "event_msg",
+            payload: ["type": "task_complete", "turn_id": "B"]), to: &snapshot)
+        #expect(snapshot.turnCompletedAt == start.addingTimeInterval(6))
+    }
+
+    @Test
+    func changedCompletionTimeEmitsEvenWithUnchangedSummaryAndTurn() {
+        let initial = CodexRolloutReducer.snapshot(for: [
+            rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "A"]),
+            rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "A", "last_agent_message": "Done"]),
+        ])
+        var updated = initial
+        CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg",
+            payload: ["type": "task_complete", "turn_id": "A", "last_agent_message": "Done"]), to: &updated)
+        let events = CodexRolloutReducer.events(from: initial, to: updated, sessionID: "completed-clock", transcriptPath: "/tmp/test")
+        #expect(events.contains {
+            if case let .sessionCompleted(payload) = $0 { return payload.codexTurnCompletedAt == updated.turnCompletedAt }
+            return false
+        })
+        #expect(CodexRolloutReducer.events(from: updated, to: updated, sessionID: "completed-clock", transcriptPath: "/tmp/test").isEmpty)
+    }
+
     @Test(arguments: ["empty", "metadata", "partial"])
     func quietPollDoesNotManufactureActivity(contents: String) throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -183,11 +237,13 @@ struct CodexSessionTrackingTests {
             sessionMetaLine(sessionID: "discovered-evidence", timestamp: "2026-11-02T01:00:00Z", cwd: "/tmp"),
             rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "A"]),
             rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "A", "last_agent_message": "A done"]),
+            rolloutLine(timestamp: "2026-11-02T01:00:04Z", type: "event_msg", payload: ["type": "exec_command_end"]),
         ]
         try lines.joined(separator: "\n").appending("\n").write(to: file, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.modificationDate: start], ofItemAtPath: file.path)
         let record = try #require(CodexRolloutDiscovery(rootURL: root).discoverRecentSessions(now: start).first)
         #expect(record.session.completionEvidence?.codexTurnStartedAt == start.timeIntervalSince1970)
+        #expect(record.updatedAt == start.addingTimeInterval(4))
         #expect(record.session.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
         var state = SessionState(sessions: [record.session])
         state.apply(.permissionRequested(PermissionRequested(sessionID: record.sessionID,
