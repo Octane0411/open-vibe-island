@@ -52,7 +52,10 @@ struct BridgeSlowClientTests {
             return payload.prompt
         }
         #expect(questions.count == count)
-        #expect(questions.last?.title == "Question 999")
+        #expect(questions.map(\.title) == (0..<count).map { "Question \($0)" })
+        // Reuse the drained connection after multiple queue compactions.
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        #expect(try readThroughResponse(from: observer).last == .response(.acknowledged))
     }
 
     @Test(arguments: [false, true])

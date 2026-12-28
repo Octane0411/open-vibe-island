@@ -54,6 +54,9 @@ does not rescan the backlog. Started-session membership is indexed as well, and
 the retention budget includes request-index accounting.
 
 Server output uses per-client FIFO queues and nonblocking readiness callbacks.
+Enqueue and drain mutate stored queues in place. Consumed entries release their
+data immediately; a head index avoids shifting frames on every write, with
+occasional compaction after at least 256 consumed entries cover half the storage.
 Each callback writes at most 64 KiB. A client is disconnected if unsent output
 exceeds 8 MiB or its oldest frame reaches its one-second monotonic deadline.
 Partial progress does not renew that deadline. Catch-up precedes registration

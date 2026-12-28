@@ -26,6 +26,29 @@ public final class BridgeServer: @unchecked Sendable {
         var offset = 0
     }
 
+    private struct OutputQueue {
+        private var storage: [OutputFrame?] = []
+        private var head = 0
+        var isEmpty: Bool { head == storage.count }
+        var first: OutputFrame? { isEmpty ? nil : storage[head] }
+        subscript(index: Int) -> OutputFrame {
+            get { storage[head + index]! }
+            set { storage[head + index] = newValue }
+        }
+        mutating func append(_ frame: OutputFrame) { storage.append(frame) }
+        mutating func removeFirst() {
+            storage[head] = nil
+            head += 1
+            if isEmpty {
+                storage.removeAll(keepingCapacity: false)
+                head = 0
+            } else if head >= 256 && head >= storage.count - head {
+                storage.removeFirst(head)
+                head = 0
+            }
+        }
+    }
+
     private struct ClientConnection {
         let id: UUID
         let fileDescriptor: Int32
@@ -42,7 +65,7 @@ public final class BridgeServer: @unchecked Sendable {
         var blockingRegistrationRequests = Set<RegistrationRequestKey>()
         var registrationRequestIndices: [RegistrationRequestKey: [Int]] = [:]
         var registrationStartedSessionIDs = Set<String>()
-        var output: [OutputFrame] = []
+        var output = OutputQueue()
         var outputBytes = 0
         var writeSource: DispatchSourceWrite?
         var outputTimer: DispatchSourceTimer?
@@ -4294,12 +4317,16 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func drainOutput(to clientID: UUID) {
-        guard var client = clients[clientID] else { return }
+        guard clients[clientID] != nil else { return }
+        let keepClient = drainOutput(client: &clients[clientID]!)
+        if !keepClient { removeClient(clientID) }
+    }
+
+    private func drainOutput(client: inout ClientConnection) -> Bool {
         var budget = 65_536
         while budget > 0, var frame = client.output.first {
             guard DispatchTime.now() < frame.deadline else {
-                removeClient(clientID)
-                return
+                return false
             }
             let count = min(budget, frame.data.count - frame.offset)
             let written = frame.data.withUnsafeBytes {
@@ -4307,7 +4334,7 @@ public final class BridgeServer: @unchecked Sendable {
             }
             if written == -1 && (errno == EAGAIN || errno == EWOULDBLOCK) { break }
             if written == -1 && errno == EINTR { break }
-            guard written > 0 else { removeClient(clientID); return }
+            guard written > 0 else { return false }
             frame.offset += written
             budget -= written
             client.outputBytes -= written
@@ -4318,15 +4345,14 @@ public final class BridgeServer: @unchecked Sendable {
             client.outputTimer?.schedule(deadline: next.deadline)
         } else {
             if client.hasReadEOF {
-                removeClient(clientID)
-                return
+                return false
             }
             client.writeSource?.cancel()
             client.outputTimer?.cancel()
             client.writeSource = nil
             client.outputTimer = nil
         }
-        clients[clientID] = client
+        return true
     }
 
     /// Sends events only to clients registered as observers. Hook helpers
