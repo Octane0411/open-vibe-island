@@ -3,6 +3,49 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: ["task_started", "user_message"], [false, true])
+    func anonymousBoundarySurvivesCompletionAndStartInOnePoll(kind: String, identifiedPreviousTurn: Bool) throws {
+        for completesNewTurn in [false, true] {
+            let start = Date(timeIntervalSince1970: 1_793_581_200)
+            let previousID = identifiedPreviousTurn ? "A" : nil
+            var snapshot = CodexRolloutSnapshot(summary: "Prompt: Same", phase: .running, updatedAt: start,
+                turnID: previousID, turnStartedAt: start)
+            let previous = snapshot
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg",
+                payload: ["type": "task_complete", "last_agent_message": "Prompt: Same"]), to: &snapshot)
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg",
+                payload: ["type": kind, "message": "Same"]), to: &snapshot)
+            if completesNewTurn {
+                CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg",
+                    payload: ["type": "task_complete", "last_agent_message": "B done"]), to: &snapshot)
+            }
+            var session = AgentSession(id: "anonymous-fold", title: "Codex", tool: .codex,
+                phase: .completed, summary: "A done", updatedAt: start.addingTimeInterval(1))
+            session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: previousID,
+                codexTurnStartedAt: start, codexTurnCompletedAt: start.addingTimeInterval(1))
+            var state = SessionState(sessions: [session])
+            var boundary: SessionActivityUpdated?
+            for event in CodexRolloutReducer.events(from: previous, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/anonymous-fold") {
+                #expect(state.accepts(event))
+                if case let .activityUpdated(payload) = event {
+                    boundary = payload
+                    #expect(payload.startsNewTurn == true)
+                    #expect(state.acceptsRolloutActivity(payload))
+                }
+                state.apply(event)
+            }
+            #expect(state.session(id: session.id)?.phase == (completesNewTurn ? .completed : .running))
+            #expect(state.session(id: session.id)?.completionEvidence?.codexTurnID == nil)
+            #expect(state.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(2).timeIntervalSince1970)
+            #expect(CodexRolloutReducer.events(from: snapshot, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/anonymous-fold").isEmpty)
+            if completesNewTurn {
+                var duplicate = try #require(boundary)
+                duplicate.timestamp = start.addingTimeInterval(4)
+                #expect(!state.acceptsRolloutActivity(duplicate))
+            }
+        }
+    }
+
     @Test(arguments: ["task_complete", "turn_aborted", "agent_message", "token_count"])
     func trailingRecordsPreserveProductionCompletionTime(kind: String) throws {
         let start = Date(timeIntervalSince1970: 1_793_581_200)
@@ -23,7 +66,10 @@ struct CodexSessionTrackingTests {
             var bytes = try BridgeCodec.encodeLine(.event(event))
             var cursor = 0
             for envelope in try BridgeCodec.decodeLines(from: &bytes, scanCursor: &cursor) {
-                if case let .event(decoded) = envelope { state.apply(decoded) }
+                if case let .event(decoded) = envelope {
+                    #expect(decoded == event)
+                    state.apply(decoded)
+                }
             }
         }
         #expect(state.session(id: "production-completion")?.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
@@ -129,6 +175,47 @@ struct CodexSessionTrackingTests {
         for _ in 0..<20 { watcher.sync(targets: [CodexRolloutWatchTarget(sessionID: "missing-start", transcriptPath: file.path)]) }
         #expect(recorder.events.contains { if case .sessionCompleted = $0 { return true }; return false })
         #expect(!recorder.events.contains { if case let .activityUpdated(p) = $0 { return p.startsNewTurn == true }; return false })
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        let recovered = try #require(recorder.events.compactMap { event -> SessionCompleted? in
+            if case let .sessionCompleted(payload) = event { return payload }; return nil
+        }.last)
+        #expect(recovered.codexTurnStartedAt == nil)
+        for delayedIdle in [false, true] {
+            var state = SessionState(sessions: [AgentSession(id: "missing-start", title: "Codex", tool: .codex,
+                phase: .running, summary: "A working", updatedAt: start)])
+            let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "missing-start", summary: "A done",
+                timestamp: start.addingTimeInterval(1), codexTurnID: "A"))
+            let deliveries = RolloutWireRecorder()
+            let relay = WatchNotificationRelay(eventSink: { event in
+                if case .sessionCompleted = event { deliveries.append(first) }
+            })
+            state.apply(first)
+            relay.notifyEvent(first, session: state.session(id: "missing-start"))
+            if delayedIdle {
+                state.apply(.activityUpdated(SessionActivityUpdated(sessionID: "missing-start", summary: "Idle",
+                    phase: .completed, timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+            }
+            #expect(state.accepts(.sessionCompleted(recovered)))
+            #expect(state.isNewCompletion(recovered))
+            state.apply(.sessionCompleted(recovered))
+            relay.notifyEvent(.sessionCompleted(recovered), session: state.session(id: "missing-start"))
+            #expect(state.session(id: "missing-start")?.completionEvidence?.codexTurnID == "B")
+            #expect(state.session(id: "missing-start")?.updatedAt == start.addingTimeInterval(delayedIdle ? 5 : 4))
+            #expect(deliveries.events.count == 2)
+            #expect(!state.isNewCompletion(recovered))
+            #expect(!state.accepts(first))
+            let delayedOld = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "missing-start", summary: "Old A",
+                timestamp: start.addingTimeInterval(10), codexTurnID: "A", codexTurnCompletedAt: start.addingTimeInterval(1)))
+            #expect(!state.accepts(delayedOld))
+            for phase in [SessionPhase.running, .waitingForApproval] {
+                var current = try #require(state.session(id: "missing-start"))
+                current.phase = phase
+                let active = SessionState(sessions: [current])
+                let later = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "missing-start", summary: "Unknown turn",
+                    timestamp: start.addingTimeInterval(10), codexTurnID: "C"))
+                #expect(!active.accepts(later))
+            }
+        }
     }
 
     @Test(arguments: [false, true])

@@ -85,13 +85,10 @@ public enum CodexAppServerStatusReducer {
     public static func events(
         threadID: String, status: CodexThreadStatus, session: AgentSession?, at timestamp: Date
     ) -> [AgentEvent] {
+        guard isFreshObservation(session: session, at: timestamp) else { return [] }
         switch status.type {
         case .active where status.isWaitingOnApproval || status.isWaitingOnUserInput:
-            if let session {
-                guard timestamp > (session.lastCompletionAt ?? .distantPast),
-                      timestamp >= (session.lastActivityAt ?? .distantPast),
-                      timestamp >= (session.actionableRequestAt ?? .distantPast) else { return [] }
-            }
+            guard timestamp > (session?.lastCompletionAt ?? .distantPast) else { return [] }
             var events: [AgentEvent] = []
             if let currentID = session?.actionableRequestID {
                 guard session?.actionableRequestIsStatusPlaceholder == true else { return [] }
@@ -131,6 +128,7 @@ public enum CodexAppServerStatusReducer {
     }
 
     public static func resumedEvents(threadID: String, session: AgentSession?, at timestamp: Date, turnID: String? = nil) -> [AgentEvent] {
+        guard isFreshObservation(session: session, at: timestamp) else { return [] }
         var events: [AgentEvent] = []
         if session?.actionableRequestIsStatusPlaceholder == true, let id = session?.actionableRequestID {
             events.append(.actionableStateResolved(ActionableStateResolved(
@@ -143,6 +141,11 @@ public enum CodexAppServerStatusReducer {
             isStatusObservation: true, codexTurnID: turnID
         )))
         return events
+    }
+
+    private static func isFreshObservation(session: AgentSession?, at timestamp: Date) -> Bool {
+        timestamp >= ([session?.lastActivityAt, session?.lastCompletionAt, session?.actionableRequestAt]
+            .compactMap { $0 }.max() ?? .distantPast)
     }
 }
 

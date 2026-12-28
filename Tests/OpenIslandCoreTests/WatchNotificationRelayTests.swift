@@ -9,6 +9,40 @@ import Testing
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
     @Test(arguments: [false, true])
+    func attachedIdentityThenSameIDStartDeliversAfterUnidentifiedCompletion(hasProductionActivity: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let id = "attached-start"
+        var session = AgentSession(id: id, title: "Codex", tool: .codex,
+            phase: .running, summary: "A working", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: start)
+        var state = SessionState(sessions: [session])
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        func apply(_ event: AgentEvent) {
+            #expect(state.accepts(event))
+            state.apply(event)
+            relay.notifyEvent(event, session: state.session(id: id))
+        }
+        apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done", timestamp: start.addingTimeInterval(1))))
+        if hasProductionActivity {
+            apply(.permissionRequested(PermissionRequested(sessionID: id,
+                request: PermissionRequest(title: "B tool", summary: "Approve", affectedPath: ""), timestamp: start.addingTimeInterval(1.5))))
+        }
+        let attached = state.identifyCodexTurn(sessionID: id, turnID: "B", replacing: state.session(id: id))
+        #expect(attached)
+        let activity = state.session(id: id)?.completionEvidence?.activity
+        for offset in [2.0, 2.5] {
+            for event in CodexAppServerStatusReducer.resumedEvents(threadID: id, session: state.session(id: id), at: start.addingTimeInterval(offset), turnID: "B") { apply(event) }
+        }
+        #expect(state.session(id: id)?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(2).timeIntervalSince1970)
+        #expect(state.session(id: id)?.completionEvidence?.activity == activity)
+        for offset in [3.0, 4.0] {
+            apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "B done", timestamp: start.addingTimeInterval(offset), codexTurnID: "B")))
+        }
+        #expect(recorder.completionCount == 2)
+    }
+
+    @Test(arguments: [false, true])
     func productionCompletionCutoffAllowsDelayedNextRequest(hasSeparateClock: Bool) {
         let start = Date(timeIntervalSince1970: 10_000)
         let id = "production-cutoff"
@@ -334,7 +368,8 @@ struct WatchNotificationRelayTests {
         #expect(before.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
         let old = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start.addingTimeInterval(1), isCompleted: true, turnID: "A")
         let next = CodexRolloutSnapshot(summary: "B done", phase: .completed, updatedAt: start.addingTimeInterval(4),
-                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(boundaryOffset))
+                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(boundaryOffset),
+                                       turnCompletedAt: start.addingTimeInterval(4))
         let events = CodexRolloutReducer.events(from: old, to: next, sessionID: id, transcriptPath: "/tmp/folded-after-idle")
         for _ in 0..<2 {
             for event in events {

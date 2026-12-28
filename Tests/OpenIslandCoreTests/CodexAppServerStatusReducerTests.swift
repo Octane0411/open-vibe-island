@@ -3,6 +3,43 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexAppServerStatusReducerTests {
+    @Test
+    func actualBoundaryAfterAnOlderIdleCanReopenAttachedIdentity() {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "idle-before-start", title: "Codex", tool: .codex,
+            phase: .completed, summary: "A done", updatedAt: start)
+        session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: "A", codexTurnCompletedAt: start)
+        var state = SessionState(sessions: [session])
+        let attached = state.identifyCodexTurn(sessionID: session.id, turnID: "B", replacing: session)
+        #expect(attached)
+        for event in CodexAppServerStatusReducer.events(threadID: session.id, status: CodexThreadStatus(type: .idle, activeFlags: []),
+            session: state.session(id: session.id), at: start.addingTimeInterval(1)) { state.apply(event) }
+        let boundary = SessionActivityUpdated(sessionID: session.id, summary: "B begins after that idle", phase: .running,
+            timestamp: start.addingTimeInterval(3), codexTurnID: "B", startsNewTurn: true, codexTurnStartedAt: start.addingTimeInterval(2))
+        #expect(state.acceptsRolloutActivity(boundary))
+        state.apply(.activityUpdated(boundary))
+        #expect(state.session(id: session.id)?.phase == .running)
+    }
+
+    @Test(arguments: ["running", "idle", "turn-start"])
+    func staleStatusCannotResolveANewerPlaceholder(kind: String) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "new-placeholder", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        for event in CodexAppServerStatusReducer.events(threadID: "new-placeholder",
+            status: CodexThreadStatus(type: .active, activeFlags: ["waitingOnApproval"]),
+            session: state.session(id: "new-placeholder"), at: start.addingTimeInterval(2)) { state.apply(event) }
+        let pending = state.session(id: "new-placeholder")
+        let staleAt = start.addingTimeInterval(1)
+        let events = kind == "turn-start"
+            ? CodexAppServerStatusReducer.resumedEvents(threadID: "new-placeholder", session: pending, at: staleAt, turnID: "old")
+            : CodexAppServerStatusReducer.events(threadID: "new-placeholder",
+                status: CodexThreadStatus(type: kind == "idle" ? .idle : .active, activeFlags: []), session: pending, at: staleAt)
+        #expect(events.isEmpty)
+        for event in events { state.apply(event) }
+        #expect(state.session(id: "new-placeholder") == pending)
+    }
+
     @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [-1.0, 0.0, 1.0])
     func waitingStatusCannotCrossANewerCompletion(flag: String, offset: Double) {
         let completedAt = Date(timeIntervalSince1970: 10_000)
@@ -33,8 +70,8 @@ struct CodexAppServerStatusReducerTests {
         let boundary = SessionActivityUpdated(sessionID: session.id, summary: "B working", phase: .running,
             timestamp: start.addingTimeInterval(1), codexTurnID: "B", startsNewTurn: true)
         if statusCompletesFirst {
-            state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "B idle", phase: .completed,
-                timestamp: start.addingTimeInterval(1), isStatusObservation: true, codexTurnID: "B")))
+            for event in CodexAppServerStatusReducer.events(threadID: session.id, status: CodexThreadStatus(type: .idle, activeFlags: []),
+                session: state.session(id: session.id), at: start.addingTimeInterval(1)) { state.apply(event) }
             #expect(!state.acceptsRolloutActivity(boundary))
         } else {
             #expect(state.acceptsRolloutActivity(boundary))

@@ -198,6 +198,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
     public var codexTurnID: String?
     /// Production completion time when a rollout's display timestamp advances later.
     public var codexTurnCompletedAt: Date?
+    /// Retained start evidence distinguishes a missing boundary from a rejected one.
+    public var codexTurnStartedAt: Date?
 
     public init(
         sessionID: String,
@@ -209,7 +211,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         resolvedRequestID: UUID? = nil,
         resolvedRequestIssuedAt: Date? = nil,
         codexTurnID: String? = nil,
-        codexTurnCompletedAt: Date? = nil
+        codexTurnCompletedAt: Date? = nil,
+        codexTurnStartedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -221,6 +224,7 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
         self.codexTurnID = codexTurnID
         self.codexTurnCompletedAt = codexTurnCompletedAt
+        self.codexTurnStartedAt = codexTurnStartedAt
     }
 }
 

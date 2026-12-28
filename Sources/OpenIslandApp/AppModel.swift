@@ -626,6 +626,9 @@ final class AppModel {
     @ObservationIgnored
     private var notificationPresentationTask: Task<Void, Never>?
 
+    @ObservationIgnored
+    private var presentedRequestNotifications = Set<UUID>()
+
     private static func appearanceDefaultsKey(_ profile: IslandAppearanceDisplayProfile, _ name: String) -> String {
         "appearance.island.v8.\(profile.rawValue).\(name)"
     }
@@ -1353,7 +1356,10 @@ final class AppModel {
     private func refreshOverlayPlacementIfVisible() { overlay.refreshOverlayPlacementIfVisible() }
     func notePointerInsideIslandSurface() { overlay.notePointerInsideIslandSurface() }
     func handlePointerExitedIslandSurface() { overlay.handlePointerExitedIslandSurface() }
-    private func presentNotificationSurface(_ surface: IslandSurface) { overlay.presentNotificationSurface(surface) }
+    private func presentNotificationSurface(_ surface: IslandSurface, requestID: UUID?) {
+        if let requestID { presentedRequestNotifications.insert(requestID) }
+        overlay.presentNotificationSurface(surface)
+    }
     private func reconcileIslandSurfaceAfterStateChange() { overlay.reconcileIslandSurfaceAfterStateChange() }
     private func dismissNotificationSurfaceIfPresent(for sessionID: String) { overlay.dismissNotificationSurfaceIfPresent(for: sessionID) }
     private func dismissOverlayForJump() { overlay.dismissOverlayForJump() }
@@ -1768,14 +1774,15 @@ final class AppModel {
         ingress: TrackedEventIngress
     ) {
         guard !wasAlreadyCompleted,
-              notificationSurfaceIsEligibleForPresentation(surface, ingress: ingress),
               let sessionID = surface.sessionID,
               let session = state.session(id: sessionID) else {
             return
         }
+        let requestID = session.actionableRequestID
+        guard notificationSurfaceIsEligibleForPresentation(surface, requestID: requestID, ingress: ingress) else { return }
 
         guard suppressFrontmostNotifications else {
-            presentNotificationSurface(surface)
+            presentNotificationSurface(surface, requestID: requestID)
             return
         }
 
@@ -1788,20 +1795,23 @@ final class AppModel {
             let shouldSuppress = await self.isNotificationSessionAlreadyFrontmost(session)
             guard !Task.isCancelled,
                   !shouldSuppress,
-                  self.notificationSurfaceIsEligibleForPresentation(surface, ingress: ingress) else {
+                  self.notificationSurfaceIsEligibleForPresentation(surface, requestID: requestID, ingress: ingress) else {
                 return
             }
 
-            self.presentNotificationSurface(surface)
+            self.presentNotificationSurface(surface, requestID: requestID)
         }
     }
 
     private func notificationSurfaceIsEligibleForPresentation(
         _ surface: IslandSurface,
+        requestID: UUID?,
         ingress: TrackedEventIngress
     ) -> Bool {
         guard let sessionID = surface.sessionID,
-              let session = state.session(id: sessionID) else {
+              let session = state.session(id: sessionID),
+              session.actionableRequestID == requestID,
+              requestID.map({ !presentedRequestNotifications.contains($0) }) ?? true else {
             return false
         }
 

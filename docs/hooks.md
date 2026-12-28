@@ -124,6 +124,10 @@ Correlated denials close the pending action without presenting a second Mac
 completion notification or playing its notification sound.
 This also closes the matching notification when the resolution arrives before
 the send returns; a replacement request retains its own surface.
+The Mac records permission/question UUIDs only when their notification is
+presented. Reconnect replay restores the request without repeating its alert or
+sound. Suppressed or cancelled presentations do not enter that history, and a
+replacement UUID remains eligible. This history lasts for the app instance.
 Approval and answer commands carry the UUID of the request displayed on the
 island or Watch. The bridge compares it with the retained helper's request, or
 with current state when no helper exists, before resolving anything. Missing IDs,
@@ -260,25 +264,30 @@ identity captured before awaiting its result. Intervening unidentified activity
 also invalidates it, including sessions with no completion evidence yet. Attachment-only
 identity is distinguished from an observed completed turn; the next real rollout
 boundary can reopen the session without inventing an attachment-time activity.
+An observed same-ID start supplies its missing start time without erasing
+production activity. An untagged idle status consumes the attachment-only marker;
+it cannot make a completed turn appear unobserved again.
 Optional per-thread timeouts, RPC errors and malformed summaries do not close
 the established connection or discard other threads' queued notifications.
 Connection-level failures apply buffered events through normal admission before
 closing that client. While Codex remains open, maintenance ticks retry after a
 five-second monotonic cooldown, with at most one connection attempt active.
 Explicit disconnect invalidates in-flight reads, drops its queue, and clears the cooldown.
-Waiting observations older than activity, completion or the current action
-cannot create a placeholder after synchronization. Accepted placeholders preserve
+Status observations older than activity, completion or the current action
+cannot create or resolve a placeholder after synchronization. Accepted placeholders preserve
 the newer display timestamp without changing delayed hook-request admission.
 The read requests one turn through `thread/turns/list`; older servers use
 `thread/read` with turns included as a compatibility fallback.
 
-When one rollout poll contains a complete new identified turn, its events include
+When one rollout poll contains a complete new turn, its events include
 a running boundary before the completion. The app compares that boundary with
 the receiver's completed turn, since the watcher can lag behind it. A genuinely
 different turn may reopen the session. Running snapshots from the same completed turn
 remain suppressed, and repeated completions remain deduplicated. The boundary
 carries its original start time separately from the final snapshot timestamp,
 so an initial poll of an already notified turn cannot invent newer activity.
+Anonymous task starts and user messages after completion retain their boundary
+even when the previous completion and next start arrive in the same poll.
 Completion, abort, and terminal-failure records retain their production timestamp
 separately from display time for discovery, turn evidence, and Watch delivery
 cutoffs. Trailing records may advance display time but cannot make the next turn's
@@ -295,6 +304,12 @@ completion again so consumers can reconsider previously rejected delivery.
 Normal turn checks and Watch deduplication still apply. Truncation or a changed
 turn discards an obsolete search. A genuinely missing or invalid start is not
 invented.
+A different completion ID can still advance a completed Codex session when its
+explicit production completion is strictly newer than the retained turn's evidence and
+no newer turn or request is active. This recovers a missing boundary without
+inventing a start time. Completion payloads also carry any known start, so a
+rejected boundary cannot use the missing-boundary exception. Older production completions remain rejected; a delayed
+receipt-time idle does not move the display backward or suppress the new notice.
 
 ```mermaid
 flowchart LR
