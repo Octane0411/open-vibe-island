@@ -126,6 +126,11 @@ public struct SessionState: Equatable, Sendable {
             guard let resolvedRequestIssuedAt, let currentIssuedAt = session.actionableRequestAt,
                   resolvedRequestIssuedAt > currentIssuedAt else { return false }
         }
+        if let resolvedRequestID, let resolvedRequestIssuedAt,
+           session.phase == .completed, session.actionableRequestID != resolvedRequestID,
+           let completedAt = session.lastCompletionAt, completedAt >= resolvedRequestIssuedAt {
+            return false
+        }
         if isHistoricalRequest, timestamp <= (session.lastCompletionAt ?? .distantPast) { return false }
         return timestamp >= (session.lastActivityAt ?? .distantPast)
             && timestamp >= (session.lastCompletionAt ?? .distantPast)
@@ -200,7 +205,7 @@ public struct SessionState: Equatable, Sendable {
                 upsert(context)
                 return
             }
-            // Existing state owns lifecycle, requests and timestamps. Context
+            // Existing state owns presentation, requests and completion. Context
             // may fill display fields, but must not resurrect resolved actions.
             let previousTarget = existing.jumpTarget
             if existing.jumpTarget == nil {
@@ -224,9 +229,12 @@ public struct SessionState: Equatable, Sendable {
             if let activityAt = context.lastActivityAt,
                activityAt > (existing.lastActivityAt ?? .distantPast) {
                 existing.lastActivityAt = activityAt
-                existing.completionEvidence = context.completionEvidence
+                if activityAt > (existing.lastCompletionAt ?? .distantPast) {
+                    existing.completionEvidence = context.completionEvidence?.preservingKnownEvidence(from: existing.completionEvidence)
+                }
             } else if existing.completionEvidence == nil,
-                      context.lastActivityAt == existing.lastActivityAt {
+                      context.lastActivityAt == existing.lastActivityAt,
+                      (context.lastActivityAt ?? .distantPast) > (existing.lastCompletionAt ?? .distantPast) {
                 existing.completionEvidence = context.completionEvidence
             }
             upsert(existing)
@@ -489,7 +497,14 @@ public struct SessionState: Equatable, Sendable {
                 return
             }
 
-            guard session.phase == .waitingForApproval || session.phase == .waitingForAnswer else {
+            // A retained hook can be newer than a restored completed snapshot.
+            // Its issue time, not cleanup delivery time, proves that work resumed.
+            let resolvesMissedRequest = session.phase == .completed && payload.resolvedRequestID != nil
+                && payload.resolvedRequestIssuedAt.map {
+                    $0 > (session.lastCompletionAt ?? .distantPast)
+                        && $0 >= (session.lastActivityAt ?? .distantPast)
+                } == true
+            guard session.phase.requiresAttention || resolvesMissedRequest else {
                 return
             }
 

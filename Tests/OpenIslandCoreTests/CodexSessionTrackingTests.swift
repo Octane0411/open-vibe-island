@@ -3,6 +3,58 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: ["empty", "metadata", "partial"])
+    func quietPollDoesNotManufactureActivity(contents: String) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let text = contents == "metadata"
+            ? rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "session_meta", payload: ["id": "quiet"]) + "\n"
+            : (contents == "partial" ? "{\"type\":\"event_msg\"" : "")
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let watcher = CodexRolloutWatcher(pollInterval: 3_600)
+        defer { watcher.stop() }
+        let recorder = RolloutWireRecorder()
+        watcher.eventHandler = { recorder.append($0) }
+        let targets = [CodexRolloutWatchTarget(sessionID: "quiet", transcriptPath: file.path)]
+        watcher.sync(targets: targets)
+        let initial = recorder.events
+        for _ in 0..<3 { watcher.sync(targets: targets) }
+        #expect(recorder.events == initial)
+        if contents != "metadata" { #expect(initial.isEmpty) }
+    }
+
+    @Test(arguments: [false, true])
+    func boundaryReadFailureKeepsForwardCompletionAndRetries(shortRead: Bool) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let start = rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg", payload: ["type": "task_started", "turn_id": "B"])
+        let padding = rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg", payload: ["type": "agent_message", "message": String(repeating: "x", count: 200_000)])
+        let completed = rolloutLine(timestamp: "2026-11-02T01:00:04Z", type: "event_msg", payload: ["type": "task_complete", "turn_id": "B", "last_agent_message": "B done"])
+        try ([start, padding, completed].joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        let reader = FailingBoundaryReader(shortRead: shortRead)
+        let watcher = CodexRolloutWatcher(pollInterval: 3_600, initialReadLimit: 256,
+            initialPromptBootstrapLimit: 128, boundaryReadLimit: 4 * 1_024 * 1_024,
+            boundaryChunkReader: { try reader.read($0, offset: $1, count: $2) })
+        defer { watcher.stop() }
+        let recorder = RolloutWireRecorder()
+        watcher.eventHandler = { recorder.append($0) }
+        let targets = [CodexRolloutWatchTarget(sessionID: "read-failure", transcriptPath: file.path)]
+        watcher.sync(targets: targets)
+        #expect(recorder.events.contains { if case let .sessionCompleted(p) = $0 { return p.codexTurnID == "B" }; return false })
+        #expect(!recorder.events.contains { if case let .activityUpdated(p) = $0 { return p.startsNewTurn == true }; return false })
+        watcher.sync(targets: targets)
+        let boundaries = recorder.events.compactMap { event -> SessionActivityUpdated? in
+            if case let .activityUpdated(p) = event, p.startsNewTurn == true { return p }; return nil
+        }
+        #expect(boundaries.map(\.codexTurnID) == ["B"])
+        #expect(boundaries.first?.codexTurnStartedAt == Date(timeIntervalSince1970: 1_793_581_202))
+        #expect(reader.offsets.count >= 3)
+        #expect(reader.offsets.first == reader.offsets.dropFirst(2).first)
+        let recovered = recorder.events
+        watcher.sync(targets: targets)
+        #expect(recorder.events == recovered)
+    }
+
     @Test(arguments: ["different", "unidentified", "missing", "invalid-time"])
     func tailRecoveryCannotBorrowAnotherBoundary(kind: String) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -2000,6 +2052,26 @@ private func sessionMetaLine(
             "source": source,
         ]
     )
+}
+
+private final class FailingBoundaryReader: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reads: [UInt64] = []
+    private let shortRead: Bool
+    init(shortRead: Bool) { self.shortRead = shortRead }
+    var offsets: [UInt64] { lock.withLock { reads } }
+    func read(_ handle: FileHandle, offset: UInt64, count: Int) throws -> Data {
+        let shouldFail = lock.withLock {
+            reads.append(offset)
+            return reads.count == 2
+        }
+        if shouldFail {
+            if shortRead { return Data() }
+            throw CocoaError(.fileReadUnknown)
+        }
+        try handle.seek(toOffset: offset)
+        return try handle.read(upToCount: count) ?? Data()
+    }
 }
 
 private final class RolloutWireRecorder: @unchecked Sendable {

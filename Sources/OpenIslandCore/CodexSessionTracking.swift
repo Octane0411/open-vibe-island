@@ -1674,15 +1674,15 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
         var skipsTrailingPartialLine = true
         var finished = false
 
-        mutating func read(from handle: FileHandle, budget: UInt64) throws -> Date? {
+        mutating func read(from handle: FileHandle, budget: UInt64,
+                           readChunk: (FileHandle, UInt64, Int) throws -> Data) throws -> Date? {
             var remaining = budget
             while offset > 0, remaining > 0, !finished {
                 let count = min(offset, remaining, 64 * 1_024)
                 offset -= count
                 remaining -= count
-                try handle.seek(toOffset: offset)
-                let data = try handle.read(upToCount: Int(count)) ?? Data()
-                guard data.count == Int(count) else { finished = true; return nil }
+                let data = try readChunk(handle, offset, Int(count))
+                guard data.count == Int(count) else { throw CocoaError(.fileReadUnknown) }
                 let parts = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
                 for index in parts.indices.reversed() {
                     let part = parts[index]
@@ -1741,20 +1741,32 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
     private let initialReadLimit: UInt64
     private let initialPromptBootstrapLimit: UInt64
     private let boundaryReadLimit: UInt64
+    private let boundaryChunkReader: @Sendable (FileHandle, UInt64, Int) throws -> Data
     private let queue = DispatchQueue(label: "app.openisland.codex.rollout-watcher")
     private var timer: DispatchSourceTimer?
     private var observations: [String: Observation] = [:]
 
-    public init(
+    public convenience init(
         pollInterval: TimeInterval = 3.0,
         initialReadLimit: UInt64 = 128 * 1_024,
         initialPromptBootstrapLimit: UInt64 = 4 * 1_024 * 1_024,
         boundaryReadLimit: UInt64 = 4 * 1_024 * 1_024
     ) {
+        self.init(pollInterval: pollInterval, initialReadLimit: initialReadLimit,
+                  initialPromptBootstrapLimit: initialPromptBootstrapLimit, boundaryReadLimit: boundaryReadLimit,
+                  boundaryChunkReader: { handle, offset, count in
+                      try handle.seek(toOffset: offset)
+                      return try handle.read(upToCount: count) ?? Data()
+                  })
+    }
+
+    init(pollInterval: TimeInterval, initialReadLimit: UInt64, initialPromptBootstrapLimit: UInt64,
+         boundaryReadLimit: UInt64, boundaryChunkReader: @escaping @Sendable (FileHandle, UInt64, Int) throws -> Data) {
         self.pollInterval = pollInterval
         self.initialReadLimit = initialReadLimit
         self.initialPromptBootstrapLimit = initialPromptBootstrapLimit
         self.boundaryReadLimit = max(1, boundaryReadLimit)
+        self.boundaryChunkReader = boundaryChunkReader
     }
 
     deinit {
@@ -1869,14 +1881,22 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
                     observation.boundarySearch = TurnBoundarySearch(turnID: turnID, offset: fileSize)
                 }
                 if var search = observation.boundarySearch, !search.finished {
-                    observation.snapshot.turnStartedAt = try search.read(from: fileHandle, budget: boundaryReadLimit)
-                    observation.boundarySearch = search
+                    do {
+                        observation.snapshot.turnStartedAt = try search.read(
+                            from: fileHandle, budget: boundaryReadLimit, readChunk: boundaryChunkReader
+                        )
+                        observation.boundarySearch = search
+                    } catch {
+                        // Recovery is optional. Retry from the saved search cursor
+                        // without discarding forward events already consumed.
+                    }
                 }
             } else {
                 observation.boundarySearch = nil
                 observation.searchedTurnID = nil
             }
 
+            guard observation.snapshot != oldSnapshot else { return [] }
             return CodexRolloutReducer.events(
                 from: oldSnapshot,
                 to: observation.snapshot,

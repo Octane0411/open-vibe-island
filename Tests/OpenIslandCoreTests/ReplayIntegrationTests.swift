@@ -3,6 +3,78 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: ["A", "B", ""])
+    func partialEvidencePreservesOnlyTheSameIdentifiedTurn(turnID: String) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let known = SessionCompletionEvidence(activity: start.addingTimeInterval(3), codexTurnID: "A",
+            codexTurnStartedAt: start, codexTurnCompletedAt: start.addingTimeInterval(4))
+        let incoming = SessionCompletionEvidence(activity: start.addingTimeInterval(2),
+            codexTurnID: turnID.isEmpty ? nil : turnID)
+        let merged = incoming.preservingKnownEvidence(from: known)
+        if turnID == "A" {
+            #expect(merged == known)
+        } else {
+            #expect(merged == incoming)
+        }
+    }
+
+    @Test(arguments: [4.0, 5.0, 6.0])
+    func restoredContextCannotReplaceANewerCompletedTurn(activityOffset: Double) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var current = AgentSession(id: "context-turn", title: "Codex", tool: .codex,
+            phase: .completed, summary: "B done", updatedAt: start.addingTimeInterval(5))
+        current.lastActivityAt = start
+        current.completionEvidence = SessionCompletionEvidence(activity: start, codexTurnID: "B")
+        var context = current
+        context.phase = .running
+        context.lastActivityAt = start.addingTimeInterval(activityOffset)
+        context.lastCompletionAt = nil
+        context.completionEvidence = SessionCompletionEvidence(activity: context.lastActivityAt, codexTurnID: "C")
+        var state = SessionState(sessions: [current])
+        state.apply(.sessionContextRestored(SessionContextRestored(session: context)))
+        let restored = try #require(state.session(id: current.id))
+        let expectedTurn = activityOffset > 5 ? "C" : "B"
+        #expect(restored.completionEvidence?.codexTurnID == expectedTurn)
+        #expect(restored.lastCompletionAt == current.lastCompletionAt)
+        #expect(restored.phase == .completed)
+        #expect(state.accepts(.sessionCompleted(SessionCompleted(sessionID: current.id, summary: "Done",
+            timestamp: start.addingTimeInterval(7), codexTurnID: expectedTurn))))
+    }
+
+    @Test(arguments: [-1.0, 0.0, 1.0], [0, 1, 2, 3])
+    func missedRequestCleanupUsesIssueTimeAgainstCompletion(completionOffset: Double, scenario: Int) throws {
+        let restoresContext = scenario % 2 == 1
+        let usesActivity = scenario >= 2
+        let issuedAt = Date(timeIntervalSince1970: 10_000)
+        let completed = AgentSession(id: "missed-cleanup", title: "Codex", tool: .codex,
+            phase: .completed, summary: "Done", updatedAt: issuedAt.addingTimeInterval(completionOffset))
+        var state = SessionState(sessions: [completed])
+        let requestID = UUID()
+        if restoresContext {
+            var context = completed
+            context.phase = .waitingForApproval
+            context.lastActivityAt = issuedAt
+            state.apply(.sessionContextRestored(SessionContextRestored(session: context)))
+        }
+        let before = try #require(state.session(id: completed.id))
+        let cleanup = AgentEvent.actionableStateResolved(ActionableStateResolved(sessionID: completed.id,
+            summary: "Hook process disconnected.", timestamp: issuedAt.addingTimeInterval(2),
+            resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt))
+        let activity = AgentEvent.activityUpdated(SessionActivityUpdated(sessionID: completed.id,
+            summary: "Hook process disconnected.", phase: .running, timestamp: issuedAt.addingTimeInterval(2),
+            resolvedRequestID: requestID, resolvedRequestIssuedAt: issuedAt))
+        state.apply(.replayed(usesActivity ? activity : cleanup))
+        let after = try #require(state.session(id: completed.id))
+        if completionOffset < 0 {
+            #expect(after.phase == .running)
+            #expect(after.summary == "Hook process disconnected.")
+            #expect(after.updatedAt == issuedAt.addingTimeInterval(2))
+            #expect(after.lastActivityAt == after.updatedAt)
+        } else {
+            #expect(after == before)
+        }
+    }
+
     @Test(arguments: [AgentTool.pi, .ohMyPi], [-1.0, 0.0, 1.0, 12.0])
     func onlyNewerReplayedStartReopensEndedSession(tool: AgentTool, offset: Double) throws {
         let endedAt = Date(timeIntervalSince1970: 20_000)

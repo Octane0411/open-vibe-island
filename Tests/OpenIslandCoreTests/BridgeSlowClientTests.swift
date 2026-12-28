@@ -202,8 +202,10 @@ struct BridgeSlowClientTests {
         #expect(recovered.lastHeartbeatAt == heartbeat.timestamp)
     }
 
-    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"], [false, true])
-    func disconnectedRequestReplayPreservesCleanupDetails(kind: String, connectsBeforeRequest: Bool) throws {
+    @Test(arguments: ["codex-permission", "claude-permission", "claude-question", "opencode-permission", "opencode-question"], [0, 1, 2, 3])
+    func disconnectedRequestReplayPreservesCleanupDetails(kind: String, scenario: Int) throws {
+        let connectsBeforeRequest = scenario % 2 == 1
+        let restoresOlderCompletion = scenario >= 2
         let url = BridgeSocketLocation.uniqueTestURL()
         let server = BridgeServer(socketURL: url)
         try server.start()
@@ -256,8 +258,14 @@ struct BridgeSlowClientTests {
             observer = try connectRawClient(to: url)
             _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
         }
+        let previouslyCompleted = AgentSession(id: id, title: pending.title, tool: pending.tool,
+                                              phase: .completed, summary: "Earlier turn", updatedAt: pending.updatedAt.addingTimeInterval(-10))
+        if restoresOlderCompletion {
+            server.updateStateSnapshot(SessionState(sessions: [previouslyCompleted]))
+            #expect(server.sessionStateSnapshotForTests().session(id: id)?.phase == .completed)
+        }
         #expect(shutdown(helper, SHUT_RDWR) == 0)
-        while server.sessionStateSnapshotForTests().session(id: id)?.actionableRequestID != nil,
+        while server.sessionStateSnapshotForTests().session(id: id)?.phase != .running,
               Date.now < deadline { usleep(1_000) }
         try #require(server.sessionStateSnapshotForTests().session(id: id)?.phase == .running)
         try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
@@ -276,8 +284,6 @@ struct BridgeSlowClientTests {
         }.first)
         #expect(cleanup.resolvedRequestID == requestID)
         #expect(cleanup.summary == (kind.hasPrefix("opencode") ? "Plugin process disconnected." : "Hook process disconnected."))
-        let previouslyCompleted = AgentSession(id: id, title: pending.title, tool: pending.tool,
-                                              phase: .completed, summary: "Earlier turn", updatedAt: pending.updatedAt.addingTimeInterval(-10))
         for initial in [[], [pending], [previouslyCompleted]] {
             var receiver = SessionState(sessions: initial)
             for event in events {
@@ -296,6 +302,13 @@ struct BridgeSlowClientTests {
             #expect(resolved.updatedAt == cleanup.timestamp)
             #expect(resolved.lastActivityAt == cleanup.timestamp)
         }
+        let laterCompletion = AgentSession(id: id, title: pending.title, tool: pending.tool,
+            phase: .completed, summary: "Request turn finished", updatedAt: cleanup.timestamp)
+        var completedReceiver = SessionState(sessions: [laterCompletion])
+        for event in events { completedReceiver.apply(event) }
+        #expect(completedReceiver.session(id: id)?.phase == .completed)
+        #expect(completedReceiver.session(id: id)?.summary == laterCompletion.summary)
+        #expect(completedReceiver.session(id: id)?.updatedAt == laterCompletion.updatedAt)
     }
 
     @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [false, true])

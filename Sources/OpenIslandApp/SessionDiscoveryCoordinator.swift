@@ -305,7 +305,7 @@ final class SessionDiscoveryCoordinator {
                 let discoveredLifecycle = max(discovered.lastActivityAt ?? .distantPast, discovered.lastCompletionAt ?? .distantPast)
                 let existingLifecycle = max(existing.lastActivityAt ?? .distantPast, existing.lastCompletionAt ?? .distantPast)
                 if discoveredLifecycle > existingLifecycle {
-                    merged.completionEvidence = discovered.completionEvidence
+                    merged.completionEvidence = discovered.completionEvidence?.preservingKnownEvidence(from: existing.completionEvidence)
                 }
             }
         }
