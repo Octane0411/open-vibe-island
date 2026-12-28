@@ -420,8 +420,18 @@ public struct SessionCompletionEvidence: Equatable, Codable, Sendable {
 
     /// Partial snapshots of the same identified turn must not erase observed
     /// boundaries or move production clocks backwards. Different turns replace.
+    /// Unidentified snapshots retain their latest explicit boundary without
+    /// assigning it to a subsequently identified turn.
     public func preservingKnownEvidence(from previous: SessionCompletionEvidence?) -> Self {
-        guard let previous, let codexTurnID, codexTurnID == previous.codexTurnID else { return self }
+        guard let previous else { return self }
+        if codexTurnID == nil, previous.codexTurnID == nil {
+            var merged = self
+            // Preserve the latest explicit unidentified boundary without
+            // assigning it to any subsequently identified turn.
+            merged.codexTurnStartedAt = [codexTurnStartedAt, previous.codexTurnStartedAt].compactMap { $0 }.max()
+            return merged
+        }
+        guard let codexTurnID, codexTurnID == previous.codexTurnID else { return self }
         var merged = self
         merged.activity = [activity, previous.activity].compactMap { $0 }.max()
         merged.codexTurnStartedAt = [codexTurnStartedAt, previous.codexTurnStartedAt].compactMap { $0 }.min()

@@ -24,6 +24,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     // Maps requestID → (sessionID, kind) for pending requests
     private let queue = DispatchQueue(label: "app.openisland.watch.relay")
     private var pendingRequests: [String: (sessionID: String, kind: PendingRequestKind)] = [:]
+    private var deliveredRequestIDs = Set<String>()
     private struct CompletionDelivery {
         let timestamp: Date
         let antigravityCompletedAt: Date?
@@ -31,6 +32,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     }
     private var completionDeliveries: [String: CompletionDelivery] = [:]
     private let eventSink: @Sendable (WatchSSEEvent) -> Void
+    private let deliverySink: @Sendable (WatchSSEEvent, @escaping @Sendable () -> Bool) -> Void
 
     public init(
         endpoint: WatchHTTPEndpoint = WatchHTTPEndpoint(),
@@ -38,6 +40,13 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     ) {
         self.endpoint = endpoint
         self.eventSink = eventSink ?? { endpoint.pushEvent($0) }
+        if let eventSink {
+            self.deliverySink = { event, admission in
+                if admission() { eventSink(event) }
+            }
+        } else {
+            self.deliverySink = { event, admission in endpoint.pushEvent(event, admitting: admission) }
+        }
         setupResolutionHandler()
     }
 
@@ -80,7 +89,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
         case let .permissionRequested(payload):
             guard let session else { return }
             let requestID = payload.request.id.uuidString
-            trackPendingRequest(requestID: requestID, sessionID: payload.sessionID, kind: .permission)
+            guard trackPendingRequest(requestID: requestID, sessionID: payload.sessionID, kind: .permission) else { return }
 
             let sseEvent = WatchSSEEvent.permissionRequested(WatchPermissionEvent(
                 sessionID: payload.sessionID,
@@ -92,13 +101,14 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 secondaryAction: payload.request.secondaryActionTitle,
                 requestID: requestID
             ))
-            eventSink(sseEvent)
-            Self.logger.info("Pushed permissionRequested for session \(payload.sessionID)")
+            deliverySink(sseEvent) { [weak self] in
+                self?.admitRequestDelivery(requestID: requestID, sessionID: payload.sessionID) ?? false
+            }
 
         case let .questionAsked(payload):
             guard let session else { return }
             let requestID = payload.prompt.id.uuidString
-            trackPendingRequest(requestID: requestID, sessionID: payload.sessionID, kind: .question)
+            guard trackPendingRequest(requestID: requestID, sessionID: payload.sessionID, kind: .question) else { return }
 
             let sseEvent = WatchSSEEvent.questionAsked(WatchQuestionEvent(
                 sessionID: payload.sessionID,
@@ -107,54 +117,39 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 options: payload.prompt.options,
                 requestID: requestID
             ))
-            eventSink(sseEvent)
-            Self.logger.info("Pushed questionAsked for session \(payload.sessionID)")
+            deliverySink(sseEvent) { [weak self] in
+                self?.admitRequestDelivery(requestID: requestID, sessionID: payload.sessionID) ?? false
+            }
 
         case let .sessionCompleted(payload):
+            if let requestID = payload.resolvedRequestID {
+                resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+                return
+            }
             guard let session else { return }
             if let completedTurn = payload.codexTurnID, let currentTurn = session.completionEvidence?.codexTurnID,
                completedTurn != currentTurn { return }
             resolvePendingRequests(sessionID: payload.sessionID)
             // A locally completed phase does not mean a completion was sent
             // to the Watch. Deduplicate using this relay's delivery history.
-            let shouldDeliver = queue.sync {
-                let turnCompletion = payload.antigravityMetadata?.turn?.completedAt
-                let turnID = payload.codexTurnID ?? session.completionEvidence?.codexTurnID
-                if let previous = completionDeliveries[payload.sessionID] {
-                    if let turnID, turnID == previous.codexTurnID { return false }
-                    let matchesCurrentTurn = turnID != nil && turnID == session.completionEvidence?.codexTurnID
-                    let identifiesDifferentTurn = matchesCurrentTurn && previous.codexTurnID != nil
-                        && turnID != previous.codexTurnID
-                    // Only two known, different IDs can override completion
-                    // ordering. A receipt-timed start may be delayed for the
-                    // same turn as a previously unidentified completion.
-                    guard identifiesDifferentTurn || payload.timestamp > previous.timestamp else { return false }
-                    let hasObservedStart = matchesCurrentTurn
-                        && (session.completionEvidence?.codexTurnStartedAt ?? -.infinity) > previous.timestamp.timeIntervalSince1970
-                    let hasNewActivity = (productionActivity(in: session) ?? .distantPast) > previous.timestamp
-                    let hasNewAntigravityTurn = session.tool == .antigravity
-                        && (turnCompletion ?? .distantPast) > (previous.antigravityCompletedAt ?? .distantPast)
-                    guard identifiesDifferentTurn || hasObservedStart || hasNewActivity || hasNewAntigravityTurn else { return false }
-                }
-                completionDeliveries[payload.sessionID] = CompletionDelivery(
-                    timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion, codexTurnID: turnID
-                )
-                return true
-            }
-            guard shouldDeliver else { return }
             let sseEvent = WatchSSEEvent.sessionCompleted(WatchCompletionEvent(
-                sessionID: payload.sessionID,
-                agentTool: session.tool.displayName,
-                summary: payload.summary
+                sessionID: payload.sessionID, agentTool: session.tool.displayName, summary: payload.summary
             ))
-            eventSink(sseEvent)
-            Self.logger.info("Pushed sessionCompleted for session \(payload.sessionID)")
+            deliverySink(sseEvent) { [weak self] in
+                self?.admitCompletionDelivery(payload, session: session) ?? false
+            }
 
         case let .actionableStateResolved(payload):
-            resolvePendingRequests(sessionID: payload.sessionID)
+            if let requestID = payload.resolvedRequestID {
+                resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+            } else {
+                resolvePendingRequests(sessionID: payload.sessionID)
+            }
 
-        case let .activityUpdated(payload) where payload.resolvedRequestID != nil:
-            resolvePendingRequests(sessionID: payload.sessionID)
+        case let .activityUpdated(payload):
+            if let requestID = payload.resolvedRequestID {
+                resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+            }
 
         default:
             break
@@ -180,6 +175,33 @@ public final class WatchNotificationRelay: @unchecked Sendable {
         return session.lastActivityAt
     }
 
+    private func admitCompletionDelivery(_ payload: SessionCompleted, session: AgentSession) -> Bool {
+        queue.sync {
+            let turnCompletion = payload.antigravityMetadata?.turn?.completedAt
+            let turnID = payload.codexTurnID ?? session.completionEvidence?.codexTurnID
+            if let previous = completionDeliveries[payload.sessionID] {
+                if let turnID, turnID == previous.codexTurnID { return false }
+                let matchesCurrentTurn = turnID != nil && turnID == session.completionEvidence?.codexTurnID
+                let identifiesDifferentTurn = matchesCurrentTurn && previous.codexTurnID != nil
+                    && turnID != previous.codexTurnID
+                // Only two known, different IDs can override completion
+                // ordering. A receipt-timed start may be delayed for the
+                // same turn as a previously unidentified completion.
+                guard identifiesDifferentTurn || payload.timestamp > previous.timestamp else { return false }
+                let hasObservedStart = matchesCurrentTurn
+                    && (session.completionEvidence?.codexTurnStartedAt ?? -.infinity) > previous.timestamp.timeIntervalSince1970
+                let hasNewActivity = (productionActivity(in: session) ?? .distantPast) > previous.timestamp
+                let hasNewAntigravityTurn = session.tool == .antigravity
+                    && (turnCompletion ?? .distantPast) > (previous.antigravityCompletedAt ?? .distantPast)
+                guard identifiesDifferentTurn || hasObservedStart || hasNewActivity || hasNewAntigravityTurn else { return false }
+            }
+            completionDeliveries[payload.sessionID] = CompletionDelivery(
+                timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion, codexTurnID: turnID
+            )
+            return true
+        }
+    }
+
     private func resolvePendingRequests(sessionID: String) {
         for requestID in removeAllPendingRequests(forSession: sessionID) {
             eventSink(.actionableStateResolved(WatchResolvedEvent(
@@ -188,9 +210,21 @@ public final class WatchNotificationRelay: @unchecked Sendable {
         }
     }
 
-    private func trackPendingRequest(requestID: String, sessionID: String, kind: PendingRequestKind) {
+    private func trackPendingRequest(requestID: String, sessionID: String, kind: PendingRequestKind) -> Bool {
         queue.sync {
+            if let existing = pendingRequests[requestID] { return existing.sessionID == sessionID }
+            guard !deliveredRequestIDs.contains(requestID) else { return false }
             pendingRequests[requestID] = (sessionID: sessionID, kind: kind)
+            return true
+        }
+    }
+
+    private func admitRequestDelivery(requestID: String, sessionID: String) -> Bool {
+        queue.sync {
+            guard pendingRequests[requestID]?.sessionID == sessionID,
+                  !deliveredRequestIDs.contains(requestID) else { return false }
+            deliveredRequestIDs.insert(requestID)
+            return true
         }
     }
 

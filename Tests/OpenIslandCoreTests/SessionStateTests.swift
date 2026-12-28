@@ -8,6 +8,8 @@ struct SessionStateTests {
     @Test(arguments: [false, true], [
         "old-cleanup", "old-running", "old-completion",
         "old-equal-cleanup", "old-equal-running", "old-equal-completion",
+        "old-equal-unknown-cleanup", "old-equal-unknown-running", "old-equal-unknown-completion",
+        "old-equal-no-boundary-cleanup", "old-equal-no-boundary-running", "old-equal-no-boundary-completion",
         "same-cleanup", "same-running", "same-completion",
         "exact-cleanup", "exact-running", "exact-completion",
         "stale-exact-cleanup", "stale-exact-running", "stale-exact-completion",
@@ -23,8 +25,10 @@ struct SessionStateTests {
             timestamp: oldIssuedAt)))
         state.apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
             timestamp: start.addingTimeInterval(12), codexTurnID: "A")))
-        state.apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "B started", phase: .running,
-            timestamp: start.addingTimeInterval(12.5), isStatusObservation: true, codexTurnID: "B", startsNewTurn: true)))
+        if !scenario.contains("no-boundary") {
+            state.apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "B started", phase: .running,
+                timestamp: start.addingTimeInterval(12.5), codexTurnID: scenario.contains("unknown") ? nil : "B", startsNewTurn: true)))
+        }
         if isQuestion {
             state.apply(.questionAsked(QuestionAsked(sessionID: id,
                 prompt: QuestionPrompt(title: "B question", options: ["Yes"], isStatusPlaceholder: true),

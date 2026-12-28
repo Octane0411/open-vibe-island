@@ -60,7 +60,10 @@ struct CodexAppServerStatusReducerTests {
                 let cleanup = AgentEvent.actionableStateResolved(ActionableStateResolved(
                     sessionID: "thread", summary: "Hook disconnected",
                     timestamp: start.addingTimeInterval(cleanupOffset),
-                    resolvedRequestID: UUID(), resolvedRequestIssuedAt: start
+                    // The missed hook belongs after the previous completion.
+                    // Equal clocks with a later waiting hint are ambiguous and
+                    // are covered by the conservative-cleanup regressions.
+                    resolvedRequestID: UUID(), resolvedRequestIssuedAt: start.addingTimeInterval(0.5)
                 ))
                 receiver.apply(isReplay ? .replayed(cleanup) : cleanup)
                 let staleResolution = cleanupOffset < 0

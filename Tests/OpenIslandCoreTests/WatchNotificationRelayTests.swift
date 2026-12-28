@@ -8,6 +8,85 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [false, true])
+    func replayedRequestsDeliverOncePerUUID(isQuestion: Bool) {
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        let session = AgentSession(id: "repeat-request", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: .now)
+        for id in [UUID(), UUID()] {
+            let event: AgentEvent = isQuestion
+                ? .questionAsked(QuestionAsked(sessionID: session.id, prompt: QuestionPrompt(id: id, title: "Choose", options: []), timestamp: .now))
+                : .permissionRequested(PermissionRequested(sessionID: session.id,
+                    request: PermissionRequest(id: id, title: "Approve", summary: "Tool", affectedPath: ""), timestamp: .now))
+            relay.notifyEvent(event, session: session)
+            relay.notifyEvent(.replayed(event), session: session)
+            relay.resolvePendingRequest(sessionID: session.id, requestID: id)
+            relay.notifyEvent(.replayed(event), session: session)
+        }
+        #expect(recorder.requestCount == 2)
+        #expect(relay.pendingRequestCountForTests() == 0)
+    }
+
+    @Test(arguments: ["cleanup", "running", "completion"])
+    func acceptedResolutionRetiresOnlyItsRequest(kind: String) {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let first = PermissionRequest(title: "First", summary: "A", affectedPath: "")
+        let second = PermissionRequest(title: "Second", summary: "B", affectedPath: "")
+        let session = AgentSession(id: "accepted-cleanup", title: "Claude", tool: .claudeCode,
+            phase: .waitingForApproval, summary: "First", updatedAt: start, permissionRequest: first)
+        var state = SessionState(sessions: [session])
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        for request in [first, second] {
+            relay.notifyEvent(.permissionRequested(PermissionRequested(sessionID: session.id, request: request, timestamp: start)), session: session)
+        }
+        let at = start.addingTimeInterval(1)
+        let event: AgentEvent
+        if kind == "completion" {
+            event = .sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Denied", timestamp: at,
+                resolvedRequestID: first.id, resolvedRequestIssuedAt: start))
+        } else if kind == "running" {
+            event = .activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "Allowed", phase: .running, timestamp: at,
+                resolvedRequestID: first.id, resolvedRequestIssuedAt: start))
+        } else {
+            event = .actionableStateResolved(ActionableStateResolved(sessionID: session.id, summary: "Resolved", timestamp: at,
+                resolvedRequestID: first.id, resolvedRequestIssuedAt: start))
+        }
+        #expect(state.accepts(event))
+        state.apply(event)
+        relay.notifyEvent(event, session: state.session(id: session.id))
+        relay.notifyEvent(event, session: state.session(id: session.id))
+        #expect(recorder.resolvedIDs == [first.id.uuidString])
+        #expect(relay.pendingRequestCountForTests(sessionID: session.id) == 1)
+        #expect(recorder.completionCount == 0)
+    }
+
+    @Test
+    func acceptedDenialDoesNotSuppressTheFinalReply() {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let request = PermissionRequest(title: "Tool", summary: "Approve", affectedPath: "")
+        let session = AgentSession(id: "denial-stop", title: "Claude", tool: .claudeCode,
+            phase: .waitingForApproval, summary: "Tool", updatedAt: start, permissionRequest: request)
+        var state = SessionState(sessions: [session])
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        relay.notifyEvent(.permissionRequested(PermissionRequested(sessionID: session.id, request: request, timestamp: start)), session: session)
+        let denial = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Denied",
+            timestamp: start.addingTimeInterval(1), resolvedRequestID: request.id, resolvedRequestIssuedAt: start))
+        #expect(state.accepts(denial))
+        state.apply(denial)
+        relay.notifyEvent(denial, session: state.session(id: session.id))
+        #expect(recorder.completionCount == 0)
+        let stop = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Final reply", timestamp: start.addingTimeInterval(2)))
+        #expect(state.accepts(stop))
+        state.apply(stop)
+        relay.notifyEvent(stop, session: state.session(id: session.id))
+        relay.notifyEvent(stop, session: state.session(id: session.id))
+        #expect(recorder.completionCount == 1)
+        #expect(recorder.resolvedIDs == [request.id.uuidString])
+    }
+
     @Test(arguments: [SessionPhase.running, .completed])
     func rejectedActionCompletionCannotNotifyForANewerTurn(phase: SessionPhase) {
         let start = Date(timeIntervalSince1970: 10_000)
@@ -445,7 +524,7 @@ struct WatchNotificationRelayTests {
         state.apply(.activityUpdated(SessionActivityUpdated(sessionID: session.id, summary: "New prompt", phase: .running,
                                                            timestamp: start.addingTimeInterval(1), startsNewTurn: true)))
         #expect(state.session(id: session.id)?.completionEvidence?.codexTurnID == nil)
-        #expect(state.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == nil)
+        #expect(state.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(1).timeIntervalSince1970)
         let completion = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "New done",
                                                                        timestamp: start.addingTimeInterval(2), codexTurnID: "new"))
         #expect(state.accepts(completion))
@@ -722,6 +801,11 @@ private final class WatchEventRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [WatchSSEEvent] = []
     func append(_ event: WatchSSEEvent) { lock.withLock { events.append(event) } }
+    var requestCount: Int {
+        lock.withLock { events.filter {
+            switch $0 { case .permissionRequested, .questionAsked: return true; default: return false }
+        }.count }
+    }
     var completionCount: Int {
         lock.withLock { events.filter { if case .sessionCompleted = $0 { return true }; return false }.count }
     }
