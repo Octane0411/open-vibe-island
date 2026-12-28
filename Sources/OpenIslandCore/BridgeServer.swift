@@ -4256,12 +4256,18 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func send(_ envelope: BridgeEnvelope, to clientID: UUID) {
-        guard var client = clients[clientID] else { return }
+        guard let outputBytes = clients[clientID]?.outputBytes else { return }
         guard let data = try? BridgeCodec.encodeLine(envelope),
-              data.count <= 8 * 1_024 * 1_024 - client.outputBytes else {
+              data.count <= 8 * 1_024 * 1_024 - outputBytes else {
             removeClient(clientID)
             return
         }
+        // The serial queue owns this dictionary. Keep the stored array unique
+        // while appending an entire registration backlog.
+        enqueueOutput(data, client: &clients[clientID]!, clientID: clientID)
+    }
+
+    private func enqueueOutput(_ data: Data, client: inout ClientConnection, clientID: UUID) {
         client.output.append(OutputFrame(data: data, deadline: .now() + .seconds(1)))
         client.outputBytes += data.count
         if client.writeSource == nil {
@@ -4282,11 +4288,8 @@ public final class BridgeServer: @unchecked Sendable {
             }
             client.outputTimer = timer
             timer.schedule(deadline: client.output[0].deadline)
-            clients[clientID] = client
             source.resume()
             timer.resume()
-        } else {
-            clients[clientID] = client
         }
     }
 
