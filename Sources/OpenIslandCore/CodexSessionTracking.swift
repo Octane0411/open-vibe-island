@@ -689,10 +689,10 @@ public final class CodexRolloutDiscovery: @unchecked Sendable {
             jumpTarget: jumpTarget,
             codexMetadata: metadata
         )
-        if let turnID = snapshot.turnID {
+        if snapshot.turnID != nil || snapshot.turnStartedAt != nil || snapshot.turnCompletedAt != nil {
             var session = record.session
             session.completionEvidence = SessionCompletionEvidence(
-                activity: session.lastActivityAt, codexTurnID: turnID,
+                activity: session.lastActivityAt, codexTurnID: snapshot.turnID,
                 codexTurnStartedAt: snapshot.turnStartedAt,
                 codexTurnCompletedAt: snapshot.turnCompletedAt
             )

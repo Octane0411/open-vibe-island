@@ -68,7 +68,8 @@ public struct SessionState: Equatable, Sendable {
         let previous = session.completionEvidence
         let attributedAt = [previous?.codexTurnActivityAt, previous?.codexTurnStartedAt, previous?.codexTurnCompletedAt]
             .compactMap { $0 }.max() ?? -.infinity
-        let unassignedActivity = (previous?.activity).flatMap { $0 > attributedAt ? Date(timeIntervalSince1970: $0) : nil }
+        let activity = previous == nil ? session.lastActivityAt?.timeIntervalSince1970 : previous?.activity
+        let unassignedActivity = activity.flatMap { $0 > attributedAt ? Date(timeIntervalSince1970: $0) : nil }
         var evidence = SessionCompletionEvidence(activity: unassignedActivity, codexTurnID: turnID)
         evidence.codexTurnActivityAt = nil
         evidence.codexTurnIdentityOnly = true

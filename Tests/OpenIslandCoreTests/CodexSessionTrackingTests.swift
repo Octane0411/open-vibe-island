@@ -3,6 +3,26 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: ["start", "completion", "both"])
+    func discoveryPreservesAnonymousEvidence(kind: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        let file = root.appendingPathComponent("rollout-anonymous.jsonl")
+        var lines = [sessionMetaLine(sessionID: "anonymous-discovery", timestamp: "2026-11-02T01:00:00Z", cwd: "/tmp")]
+        if kind != "completion" { lines.append(rolloutLine(timestamp: "2026-11-02T01:00:00Z", type: "event_msg", payload: ["type": "task_started"])) }
+        if kind != "start" { lines.append(rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg", payload: ["type": "task_complete", "last_agent_message": "Done"])) }
+        try (lines.joined(separator: "\n") + "\n").write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: start], ofItemAtPath: file.path)
+        let record = try #require(CodexRolloutDiscovery(rootURL: root).discoverRecentSessions(now: start).first)
+        let restored = try JSONDecoder().decode(CodexTrackedSessionRecord.self, from: JSONEncoder().encode(record))
+        let evidence = try #require(restored.session.completionEvidence)
+        #expect(evidence.codexTurnID == nil)
+        #expect(evidence.codexTurnStartedAt == (kind == "completion" ? nil : start.timeIntervalSince1970))
+        #expect(evidence.codexTurnCompletedAt == (kind == "start" ? nil : start.addingTimeInterval(1).timeIntervalSince1970))
+    }
+
     @Test(arguments: ["task_started", "user_message"], [false, true])
     func anonymousBoundarySurvivesCompletionAndStartInOnePoll(kind: String, identifiedPreviousTurn: Bool) throws {
         for completesNewTurn in [false, true] {
