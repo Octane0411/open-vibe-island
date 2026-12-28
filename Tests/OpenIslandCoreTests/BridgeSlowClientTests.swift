@@ -25,6 +25,47 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test(arguments: [false, true], [false, true])
+    func baselineCleanupScopesSharedRequestIDs(isQuestion: Bool, existingReceiver: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let pendingHelper = try connectRawClient(to: url)
+        defer { close(pendingHelper) }
+        try writeAll(BridgeCodec.encodeLine(.command(.processOpenCodeHook(OpenCodeHookPayload(
+            hookEventName: .questionAsked, sessionID: "blocking", cwd: "/tmp", questionText: "Choose"
+        )))), to: pendingHelper)
+        let deadline = Date.now.addingTimeInterval(5)
+        while server.sessionStateSnapshotForTests().session(id: "blocking")?.questionPrompt == nil,
+              Date.now < deadline { usleep(1_000) }
+        let blocking = try #require(server.sessionStateSnapshotForTests().session(id: "blocking"))
+        let prompt = try #require(blocking.questionPrompt)
+        var nonblocking = AgentSession(id: "nonblocking", title: "Other", tool: .hermes,
+            phase: isQuestion ? .waitingForAnswer : .waitingForApproval, summary: "Retain controls", updatedAt: blocking.updatedAt)
+        if isQuestion { nonblocking.questionPrompt = prompt }
+        else { nonblocking.permissionRequest = PermissionRequest(id: prompt.id, title: "Approve", summary: "Retain controls", affectedPath: "") }
+        nonblocking.actionableRequestAt = blocking.actionableRequestAt
+        server.updateStateSnapshot(SessionState(sessions: [blocking, nonblocking]))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        _ = try BridgeCommandClient(socketURL: url).send(.processHermesHook(HermesHookPayload(
+            hookEventName: .preAPIRequest, sessionID: nonblocking.id, cwd: "/tmp",
+            extra: .object(["user_message": .string("Metadata update")])
+        )))
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        var receiver = SessionState(sessions: existingReceiver ? [nonblocking] : [])
+        for envelope in try readThroughResponse(from: observer) {
+            if case let .event(event) = envelope { receiver.apply(event) }
+        }
+        #expect(receiver.session(id: nonblocking.id)?.actionableRequestID == prompt.id)
+        #expect(receiver.session(id: nonblocking.id)?.phase == nonblocking.phase)
+        #expect(receiver.session(id: nonblocking.id)?.permissionRequest == nonblocking.permissionRequest)
+        #expect(receiver.session(id: nonblocking.id)?.questionPrompt == nonblocking.questionPrompt)
+        #expect(receiver.session(id: blocking.id)?.questionPrompt?.id == prompt.id)
+    }
+
     @Test
     func largeRegistrationBacklogRetainsNonblockingQuestions() throws {
         let url = BridgeSocketLocation.uniqueTestURL()

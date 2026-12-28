@@ -437,6 +437,7 @@ public final class BridgeServer: @unchecked Sendable {
             let backlog = client.registrationEvents
             let baselines = client.registrationBaselines
             let blockingRequestIDs = client.blockingRequestIDs
+            let blockingRequests = client.blockingRegistrationRequests
             client.awaitingRegistration = false
             client.registrationEvents.removeAll()
             client.registrationBytes = 0
@@ -449,7 +450,8 @@ public final class BridgeServer: @unchecked Sendable {
             clients[clientID] = client
             if needsCatchUp {
                 let restored = replayRegistrationEvents(
-                    backlog, baselines: baselines, blockingRequestIDs: blockingRequestIDs, to: clientID
+                    backlog, baselines: baselines, blockingRequestIDs: blockingRequestIDs,
+                    blockingRequests: blockingRequests, to: clientID
                 )
                 replayPendingInteractions(to: clientID, restored: restored)
             }
@@ -4194,7 +4196,7 @@ public final class BridgeServer: @unchecked Sendable {
 
     private func replayRegistrationEvents(
         _ backlog: [RegistrationEvent], baselines: [String: RegistrationBaseline],
-        blockingRequestIDs: Set<UUID>, to clientID: UUID
+        blockingRequestIDs: Set<UUID>, blockingRequests: Set<RegistrationRequestKey>, to clientID: UUID
     ) -> Set<String> {
         var initialized = Set<String>()
         for (eventIndex, entry) in backlog.enumerated() {
@@ -4207,10 +4209,12 @@ public final class BridgeServer: @unchecked Sendable {
                     var context = replayContext(baseline.session)
                     // Remove obsolete controls, but retain the waiting phase
                     // so queued cleanup still applies its summary and clocks.
-                    if let request = context.permissionRequest, blockingRequestIDs.contains(request.id) {
+                    if let request = context.permissionRequest,
+                       blockingRequests.contains(RegistrationRequestKey(sessionID: id, requestID: request.id, isQuestion: false)) {
                         context.permissionRequest = nil
                     }
-                    if let prompt = context.questionPrompt, blockingRequestIDs.contains(prompt.id) {
+                    if let prompt = context.questionPrompt,
+                       blockingRequests.contains(RegistrationRequestKey(sessionID: id, requestID: prompt.id, isQuestion: true)) {
                         context.questionPrompt = nil
                     }
                     send(.event(.sessionContextRestored(SessionContextRestored(session: context))), to: clientID)
