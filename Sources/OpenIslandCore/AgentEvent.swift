@@ -196,6 +196,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
     public var resolvedRequestID: UUID?
     public var resolvedRequestIssuedAt: Date?
     public var codexTurnID: String?
+    /// Production completion time when a rollout's display timestamp advances later.
+    public var codexTurnCompletedAt: Date?
 
     public init(
         sessionID: String,
@@ -206,7 +208,8 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         antigravityMetadata: AntigravitySessionMetadata? = nil,
         resolvedRequestID: UUID? = nil,
         resolvedRequestIssuedAt: Date? = nil,
-        codexTurnID: String? = nil
+        codexTurnID: String? = nil,
+        codexTurnCompletedAt: Date? = nil
     ) {
         self.sessionID = sessionID
         self.summary = summary
@@ -217,6 +220,7 @@ public struct SessionCompleted: Equatable, Codable, Sendable {
         self.resolvedRequestID = resolvedRequestID
         self.resolvedRequestIssuedAt = resolvedRequestIssuedAt
         self.codexTurnID = codexTurnID
+        self.codexTurnCompletedAt = codexTurnCompletedAt
     }
 }
 

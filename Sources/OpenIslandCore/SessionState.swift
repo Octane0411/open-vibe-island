@@ -580,7 +580,7 @@ public struct SessionState: Equatable, Sendable {
         case let .questionAsked(p) where p.prompt.isStatusPlaceholder != true:
             (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, nil, false)
         case let .sessionCompleted(p) where p.codexTurnID != nil:
-            (id, timestamp, turnID, isStatus) = (p.sessionID, p.timestamp, p.codexTurnID, false)
+            (id, timestamp, turnID, isStatus) = (p.sessionID, p.codexTurnCompletedAt ?? p.timestamp, p.codexTurnID, false)
             isCompletion = true
         default: return false
         }

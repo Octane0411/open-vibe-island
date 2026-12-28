@@ -7,6 +7,29 @@ import OpenIslandCore
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
+    func successfulDenialDoesNotReopenCompletionNotification(usesAction: Bool) async throws {
+        let model = AppModel(bridgeCommandSender: { _ in })
+        model.suppressFrontmostNotifications = false
+        let pending = Self.pendingSession(isQuestion: false)
+        let request = try #require(pending.permissionRequest)
+        model.state = SessionState(sessions: [pending])
+        model.notchStatus = .opened
+        model.notchOpenReason = .notification
+        model.islandSurface = .sessionList(actionableSessionID: pending.id)
+        let task = usesAction
+            ? model.approvePermission(for: pending.id, requestID: request.id, action: .deny)
+            : model.approvePermission(for: pending.id, requestID: request.id, approved: false)
+        await (try #require(task)).value
+        #expect(model.notchStatus == .closed)
+        #expect(model.state.session(id: pending.id)?.permissionRequest == request)
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: pending.id, summary: "Denied",
+            timestamp: .now, resolvedRequestID: request.id, resolvedRequestIssuedAt: pending.actionableRequestAt)))
+        #expect(model.state.session(id: pending.id)?.permissionRequest == nil)
+        #expect(model.state.session(id: pending.id)?.phase == .completed)
+        #expect(model.notchStatus == .closed)
+    }
+
+    @Test(arguments: [false, true])
     func discoveryRetainsStartOnlyForTheSameTurn(sameTurn: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)
         var current = AgentSession(id: "discovery-turn", title: "Codex", tool: .codex,

@@ -1678,7 +1678,7 @@ final class AppModel {
         // baseline may establish a new turn while retaining the previous card.
         let wasAlreadyCompleted: Bool = {
             guard case let .sessionCompleted(payload) = event else { return false }
-            return !state.isNewCompletion(payload)
+            return payload.resolvedRequestID != nil || !state.isNewCompletion(payload)
         }()
 
         if ingress == .rollout,
