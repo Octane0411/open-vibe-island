@@ -5,6 +5,51 @@ import OpenIslandCore
 
 @MainActor
 struct CodexAppServerCoordinatorTests {
+    @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"])
+    func bufferedWaitingStatusCannotRestoreCompletedControls(flag: String) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "buffered-wait", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let coordinator = CodexAppServerCoordinator()
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        let status = try JSONDecoder().decode(CodexThreadStatus.self,
+            from: JSONSerialization.data(withJSONObject: ["type": "active", "activeFlags": [flag]]))
+        coordinator.beginThreadSynchronization(at: start)
+        coordinator.handleNotification(.threadStatusChanged(threadId: "buffered-wait", status: status), at: start.addingTimeInterval(1))
+        state.apply(.sessionCompleted(SessionCompleted(sessionID: "buffered-wait", summary: "Done", timestamp: start.addingTimeInterval(2))))
+        let expected = state
+        coordinator.finishThreadSynchronization()
+        #expect(state == expected)
+    }
+
+    @Test(arguments: ["timeout", "rpc", "decoding", "disconnected"])
+    func optionalLookupFailurePreservesOtherBufferedEvents(kind: String) async throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "other-thread", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let coordinator = CodexAppServerCoordinator()
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        let completed = try JSONDecoder().decode(CodexTurn.self, from: Data(#"{"id":"B","status":"completed"}"#.utf8))
+        coordinator.beginThreadSynchronization(at: start)
+        coordinator.handleNotification(.turnCompleted(threadId: "other-thread", turn: completed), at: start.addingTimeInterval(1))
+        do {
+            try await coordinator.identifyLatestTurn(threadID: "broken-thread") {
+                switch kind {
+                case "timeout": throw CodexAppServerError.timeout
+                case "rpc": throw CodexAppServerError.rpcError("Thread unloaded")
+                case "decoding": throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "Malformed summary"))
+                default: throw CodexAppServerError.disconnected
+                }
+            }
+            #expect(kind != "disconnected")
+        } catch CodexAppServerError.disconnected { #expect(kind == "disconnected") }
+        coordinator.finishThreadSynchronization()
+        #expect(state.session(id: "other-thread")?.phase == .completed)
+        #expect(state.session(id: "other-thread")?.updatedAt == start.addingTimeInterval(1))
+    }
+
     @Test(arguments: ["normal", "newer-request", "disconnect"])
     func attachmentOrdersIdentityBeforeBufferedCompletion(scenario: String) throws {
         let start = Date.now.addingTimeInterval(-10)

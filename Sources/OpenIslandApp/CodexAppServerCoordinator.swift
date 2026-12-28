@@ -112,6 +112,11 @@ final class CodexAppServerCoordinator {
                 guard self.connectionGeneration == generation, !Task.isCancelled else { return }
                 self.retryAfter = nil
             } catch {
+                // An established connection may have buffered valid events
+                // from other threads. Apply them before scheduling recovery.
+                if self.connectionGeneration == generation, self.isConnected, !Task.isCancelled {
+                    self.finishThreadSynchronization()
+                }
                 newClient.stop()
                 guard self.connectionGeneration == generation else { return }
                 self.deferredNotifications.removeAll()
@@ -156,12 +161,7 @@ final class CodexAppServerCoordinator {
                 emitSessionStarted(from: thread, at: synchronizationStartedAt ?? .now)
                 created += 1
             }
-            do {
-                try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id) }
-            } catch CodexAppServerError.rpcError {
-                // A listed thread can unload before its turn is read.
-                continue
-            }
+            try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id) }
         }
         if created > 0 {
             onStatusMessage?("Synced \(created) new Codex thread(s) from app-server.")
@@ -173,7 +173,18 @@ final class CodexAppServerCoordinator {
     func identifyLatestTurn(threadID: String, read: () async throws -> CodexTurn?) async throws {
         let generation = connectionGeneration
         let previousSession = sessionLookup?(threadID)
-        if let turn = try await read(), !Task.isCancelled, generation == connectionGeneration {
+        let turn: CodexTurn?
+        do { turn = try await read() }
+        catch {
+            guard generation == connectionGeneration, !Task.isCancelled else { return }
+            switch error {
+            case CodexAppServerError.disconnected, CodexAppServerError.notConnected: throw error
+            default:
+                onStatusMessage?("Could not read Codex turn for \(threadID): \(error.localizedDescription)")
+                return
+            }
+        }
+        if let turn, !Task.isCancelled, generation == connectionGeneration {
             onTurnIdentified?(threadID, turn.id, previousSession)
         }
     }

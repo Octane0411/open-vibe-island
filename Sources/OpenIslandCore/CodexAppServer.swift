@@ -87,6 +87,11 @@ public enum CodexAppServerStatusReducer {
     ) -> [AgentEvent] {
         switch status.type {
         case .active where status.isWaitingOnApproval || status.isWaitingOnUserInput:
+            if let session {
+                guard timestamp > (session.lastCompletionAt ?? .distantPast),
+                      timestamp >= (session.lastActivityAt ?? .distantPast),
+                      timestamp >= (session.actionableRequestAt ?? .distantPast) else { return [] }
+            }
             var events: [AgentEvent] = []
             if let currentID = session?.actionableRequestID {
                 guard session?.actionableRequestIsStatusPlaceholder == true else { return [] }

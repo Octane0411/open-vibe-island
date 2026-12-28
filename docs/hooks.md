@@ -260,9 +260,15 @@ identity captured before awaiting its result. Intervening unidentified activity
 also invalidates it, including sessions with no completion evidence yet. Attachment-only
 identity is distinguished from an observed completed turn; the next real rollout
 boundary can reopen the session without inventing an attachment-time activity.
-Failed synchronization closes that client. While Codex remains open, maintenance
-ticks retry after a five-second monotonic cooldown, with at most one connection
-attempt active. Disconnect invalidates in-flight reads and clears the cooldown.
+Optional per-thread timeouts, RPC errors and malformed summaries do not close
+the established connection or discard other threads' queued notifications.
+Connection-level failures apply buffered events through normal admission before
+closing that client. While Codex remains open, maintenance ticks retry after a
+five-second monotonic cooldown, with at most one connection attempt active.
+Explicit disconnect invalidates in-flight reads, drops its queue, and clears the cooldown.
+Waiting observations older than activity, completion or the current action
+cannot create a placeholder after synchronization. Accepted placeholders preserve
+the newer display timestamp without changing delayed hook-request admission.
 The read requests one turn through `thread/turns/list`; older servers use
 `thread/read` with turns included as a compatibility fallback.
 
@@ -274,8 +280,9 @@ remain suppressed, and repeated completions remain deduplicated. The boundary
 carries its original start time separately from the final snapshot timestamp,
 so an initial poll of an already notified turn cannot invent newer activity.
 Completion, abort, and terminal-failure records retain their production timestamp
-separately too. Trailing records may advance display time but cannot move that
-completion cutoff in discovery or in emitted completion evidence.
+separately from display time for discovery, turn evidence, and Watch delivery
+cutoffs. Trailing records may advance display time but cannot make the next turn's
+production activity appear older than the previous delivery.
 If tail loading finds a turn ID without its start, the watcher searches backward
 for the matching start record. It reads at most 4 MiB per poll in 64 KiB chunks
 and retains at most 1 MiB of a split line. Searches continue on later polls even

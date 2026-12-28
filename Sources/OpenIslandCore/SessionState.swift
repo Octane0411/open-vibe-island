@@ -412,7 +412,7 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = payload.request
             session.questionPrompt = nil
             session.actionableRequestAt = payload.timestamp
-            session.updatedAt = payload.timestamp
+            session.updatedAt = payload.request.isStatusPlaceholder == true ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if payload.request.isStatusPlaceholder != true {
                 session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             }
@@ -428,7 +428,7 @@ public struct SessionState: Equatable, Sendable {
             session.questionPrompt = payload.prompt
             session.permissionRequest = nil
             session.actionableRequestAt = payload.timestamp
-            session.updatedAt = payload.timestamp
+            session.updatedAt = payload.prompt.isStatusPlaceholder == true ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if payload.prompt.isStatusPlaceholder != true {
                 session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             }

@@ -77,7 +77,8 @@ public final class WatchNotificationRelay: @unchecked Sendable {
         if let currentTurn = session.completionEvidence?.codexTurnID, let completedTurn = payload.codexTurnID {
             guard currentTurn == completedTurn else { return }
         } else {
-            guard let activityAt = productionActivity(in: session), payload.timestamp >= activityAt else { return }
+            guard let activityAt = productionActivity(in: session),
+                  (payload.codexTurnCompletedAt ?? payload.timestamp) >= activityAt else { return }
         }
         notifyEvent(.sessionCompleted(payload), session: session)
     }
@@ -174,6 +175,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     private func admitCompletionDelivery(_ payload: SessionCompleted, session: AgentSession) -> Bool {
         queue.sync {
             let turnCompletion = payload.antigravityMetadata?.turn?.completedAt
+            let completedAt = payload.codexTurnCompletedAt ?? payload.timestamp
             let evidence = session.completionEvidence
             let attributedAt = [evidence?.codexTurnActivityAt, evidence?.codexTurnStartedAt, evidence?.codexTurnCompletedAt]
                 .compactMap { $0 }.max() ?? -.infinity
@@ -189,7 +191,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 // Only two known, different IDs can override completion
                 // ordering. A receipt-timed start may be delayed for the
                 // same turn as a previously unidentified completion.
-                guard identifiesDifferentTurn || payload.timestamp > previous.timestamp else { return false }
+                guard identifiesDifferentTurn || completedAt > previous.timestamp else { return false }
                 let hasObservedStart = matchesCurrentTurn
                     && (session.completionEvidence?.codexTurnStartedAt ?? -.infinity) > previous.timestamp.timeIntervalSince1970
                 let hasNewActivity = (productionActivity(in: session) ?? .distantPast) > previous.timestamp
@@ -198,7 +200,7 @@ public final class WatchNotificationRelay: @unchecked Sendable {
                 guard identifiesDifferentTurn || hasObservedStart || hasNewActivity || hasNewAntigravityTurn else { return false }
             }
             completionDeliveries[payload.sessionID] = CompletionDelivery(
-                timestamp: payload.timestamp, antigravityCompletedAt: turnCompletion, codexTurnID: turnID
+                timestamp: completedAt, antigravityCompletedAt: turnCompletion, codexTurnID: turnID
             )
             return true
         }
