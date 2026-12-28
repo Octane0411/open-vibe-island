@@ -122,8 +122,8 @@ public final class WatchNotificationRelay: @unchecked Sendable {
             }
 
         case let .sessionCompleted(payload):
-            if let requestID = payload.resolvedRequestID {
-                resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+            if payload.resolvedRequestID != nil {
+                resolvePendingRequests(sessionID: payload.sessionID)
                 return
             }
             guard let session else { return }
@@ -140,15 +140,11 @@ public final class WatchNotificationRelay: @unchecked Sendable {
             }
 
         case let .actionableStateResolved(payload):
-            if let requestID = payload.resolvedRequestID {
-                resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
-            } else {
-                resolvePendingRequests(sessionID: payload.sessionID)
-            }
+            resolvePendingRequests(sessionID: payload.sessionID)
 
         case let .activityUpdated(payload):
-            if let requestID = payload.resolvedRequestID {
-                resolvePendingRequest(sessionID: payload.sessionID, requestID: requestID)
+            if payload.resolvedRequestID != nil {
+                resolvePendingRequests(sessionID: payload.sessionID)
             }
 
         default:
