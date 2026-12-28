@@ -38,7 +38,15 @@ final class CodexAppServerCoordinator {
     private var synchronizationStartedAt: Date?
 
     @ObservationIgnored
-    private var deferredNotifications: [(notification: CodexAppServerNotification, receivedAt: Date)] = []
+    private var deferredNotifications: [(notification: CodexAppServerNotification, receivedAt: Date, requestID: UUID?)] = []
+
+    @ObservationIgnored private var synchronizationGeneration = UUID()
+    @ObservationIgnored private var synchronizationDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var synchronizationTimer: Task<Void, Never>?
+    @ObservationIgnored var synchronizationNow: () -> ContinuousClock.Instant = { .now }
+    @ObservationIgnored var synchronizationSleep: @Sendable (ContinuousClock.Instant) async throws -> Void = {
+        try await ContinuousClock().sleep(until: $0)
+    }
 
     /// Callback to emit AgentEvents into AppModel.
     @ObservationIgnored
@@ -119,6 +127,10 @@ final class CodexAppServerCoordinator {
                 }
                 newClient.stop()
                 guard self.connectionGeneration == generation else { return }
+                self.synchronizationTimer?.cancel()
+                self.synchronizationTimer = nil
+                self.synchronizationDeadline = nil
+                self.synchronizationGeneration = UUID()
                 self.deferredNotifications.removeAll()
                 self.isSynchronizingThreads = false
                 self.synchronizationStartedAt = nil
@@ -135,6 +147,10 @@ final class CodexAppServerCoordinator {
     /// Disconnect and clean up.  Called when Codex.app is no longer running.
     func disconnect() {
         connectionGeneration = UUID()
+        synchronizationGeneration = UUID()
+        synchronizationTimer?.cancel()
+        synchronizationTimer = nil
+        synchronizationDeadline = nil
         retryAfter = nil
         deferredNotifications.removeAll()
         isSynchronizingThreads = false
@@ -161,7 +177,11 @@ final class CodexAppServerCoordinator {
                 emitSessionStarted(from: thread, at: synchronizationStartedAt ?? .now)
                 created += 1
             }
-            try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id) }
+        }
+        for thread in threads where !thread.ephemeral {
+            guard !Task.isCancelled, isSynchronizingThreads, let deadline = synchronizationDeadline,
+                  synchronizationNow() < deadline else { break }
+            try await identifyLatestTurn(threadID: thread.id) { try await client.latestTurn(threadID: thread.id, deadline: deadline) }
         }
         if created > 0 {
             onStatusMessage?("Synced \(created) new Codex thread(s) from app-server.")
@@ -172,6 +192,7 @@ final class CodexAppServerCoordinator {
 
     func identifyLatestTurn(threadID: String, read: () async throws -> CodexTurn?) async throws {
         let generation = connectionGeneration
+        let synchronization = synchronizationGeneration
         let previousSession = sessionLookup?(threadID)
         let turn: CodexTurn?
         do { turn = try await read() }
@@ -184,25 +205,75 @@ final class CodexAppServerCoordinator {
                 return
             }
         }
-        if let turn, !Task.isCancelled, generation == connectionGeneration {
+        expireSynchronizationIfNeeded()
+        if let turn, !Task.isCancelled, generation == connectionGeneration,
+           synchronization == synchronizationGeneration {
             onTurnIdentified?(threadID, turn.id, previousSession)
         }
     }
 
     func beginThreadSynchronization(at timestamp: Date = .now) {
+        synchronizationTimer?.cancel()
+        synchronizationGeneration = UUID()
+        let generation = synchronizationGeneration
+        let deadline = synchronizationNow().advanced(by: .seconds(5))
+        synchronizationDeadline = deadline
         isSynchronizingThreads = true
         synchronizationStartedAt = timestamp
+        let sleep = synchronizationSleep
+        synchronizationTimer = Task { [weak self] in
+            do { try await sleep(deadline) } catch { return }
+            guard !Task.isCancelled, let self, self.synchronizationGeneration == generation else { return }
+            self.expireSynchronizationIfNeeded()
+        }
+    }
+
+    func expireSynchronizationIfNeeded() {
+        if let deadline = synchronizationDeadline, synchronizationNow() >= deadline {
+            finishThreadSynchronization()
+        }
     }
 
     func finishThreadSynchronization() {
+        guard isSynchronizingThreads else { return }
+        synchronizationGeneration = UUID()
+        synchronizationDeadline = nil
+        synchronizationTimer?.cancel()
+        synchronizationTimer = nil
         isSynchronizingThreads = false
         synchronizationStartedAt = nil
         let notifications = deferredNotifications
         deferredNotifications.removeAll()
-        for entry in notifications { handleNotification(entry.notification, at: entry.receivedAt) }
+        for entry in notifications {
+            if let id = notificationSessionID(entry.notification),
+               let session = sessionLookup?(id),
+               let requestID = session.actionableRequestID,
+               !session.actionableRequestIsStatusPlaceholder,
+               requestID != entry.requestID,
+               isDestructive(entry.notification) { continue }
+            handleNotification(entry.notification, at: entry.receivedAt)
+        }
+    }
+
+    private func notificationSessionID(_ notification: CodexAppServerNotification) -> String? {
+        switch notification {
+        case let .threadStarted(thread): return thread.id
+        case let .threadStatusChanged(id, _), let .threadClosed(id), let .threadNameUpdated(id, _),
+             let .turnStarted(id, _), let .turnCompleted(id, _): return id
+        case .unknown: return nil
+        }
+    }
+
+    private func isDestructive(_ notification: CodexAppServerNotification) -> Bool {
+        switch notification {
+        case .threadClosed, .turnCompleted: return true
+        case let .threadStatusChanged(_, status): return status.type == .idle || status.type == .systemError
+        default: return false
+        }
     }
 
     func handleNotification(_ notification: CodexAppServerNotification, at timestamp: Date = .now) {
+        expireSynchronizationIfNeeded()
         // Ignored item-level notifications can be frequent during startup.
         // Only retain notifications that this coordinator will apply.
         switch notification {
@@ -210,7 +281,8 @@ final class CodexAppServerCoordinator {
         default: break
         }
         if isSynchronizingThreads {
-            deferredNotifications.append((notification, timestamp))
+            let requestID = notificationSessionID(notification).flatMap { sessionLookup?($0)?.actionableRequestID }
+            deferredNotifications.append((notification, timestamp, requestID))
             return
         }
         switch notification {

@@ -5,6 +5,82 @@ import OpenIslandCore
 
 @MainActor
 struct CodexAppServerCoordinatorTests {
+    @Test
+    func queuedIdleCanFinishTheRequestItObserved() throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let request = PermissionRequest(title: "Approve", summary: "Tool", affectedPath: "")
+        var state = SessionState(sessions: [AgentSession(id: "observed-hook", title: "Codex", tool: .codex,
+            phase: .waitingForApproval, summary: "Waiting", updatedAt: start, permissionRequest: request)])
+        let coordinator = CodexAppServerCoordinator()
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        let idle = try JSONDecoder().decode(CodexThreadStatus.self, from: Data(#"{"type":"idle"}"#.utf8))
+        coordinator.beginThreadSynchronization(at: start)
+        coordinator.handleNotification(.threadStatusChanged(threadId: "observed-hook", status: idle), at: start.addingTimeInterval(1))
+        coordinator.finishThreadSynchronization()
+        #expect(state.session(id: "observed-hook")?.actionableRequestID == nil)
+        #expect(state.session(id: "observed-hook")?.phase == .completed)
+    }
+
+    @Test
+    func synchronizationDeadlineFlushesOnceAndRejectsLateIdentity() async throws {
+        let coordinator = CodexAppServerCoordinator()
+        var now = ContinuousClock.now
+        coordinator.synchronizationNow = { now }
+        var events: [AgentEvent] = []
+        var identities = 0
+        coordinator.onEvent = { events.append($0) }
+        coordinator.onTurnIdentified = { _, _, _ in identities += 1 }
+        coordinator.beginThreadSynchronization()
+        var continuation: CheckedContinuation<CodexTurn?, Never>?
+        let lookup = Task { try await coordinator.identifyLatestTurn(threadID: "slow") {
+            await withCheckedContinuation { continuation = $0 }
+        } }
+        while continuation == nil { await Task.yield() }
+        for index in 0..<10 { coordinator.handleNotification(.threadClosed(threadId: "other-\(index)")) }
+        #expect(events.isEmpty)
+        now = now.advanced(by: .seconds(5))
+        coordinator.expireSynchronizationIfNeeded()
+        #expect(events.count == 10)
+        coordinator.expireSynchronizationIfNeeded()
+        coordinator.finishThreadSynchronization()
+        #expect(events.count == 10)
+        continuation?.resume(returning: try JSONDecoder().decode(CodexTurn.self, from: Data(#"{"id":"late","status":"completed"}"#.utf8)))
+        try await lookup.value
+        #expect(identities == 0)
+        coordinator.handleNotification(.threadClosed(threadId: "live"))
+        #expect(events.count == 11)
+    }
+
+    @Test(arguments: [false, true], ["idle", "error", "completed", "closed"])
+    func queuedIdleCannotClearLaterDeliveredHook(isQuestion: Bool, kind: String) async throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "delayed-hook", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let coordinator = CodexAppServerCoordinator()
+        coordinator.sessionLookup = { state.session(id: $0) }
+        coordinator.onEvent = { state.apply($0) }
+        let idle = try JSONDecoder().decode(CodexThreadStatus.self, from: Data("{\"type\":\"\(kind == "error" ? "systemError" : "idle")\"}".utf8))
+        coordinator.beginThreadSynchronization(at: start)
+        let observation: CodexAppServerNotification
+        if kind == "closed" { observation = .threadClosed(threadId: "delayed-hook") }
+        else if kind == "completed" {
+            observation = .turnCompleted(threadId: "delayed-hook", turn: try JSONDecoder().decode(CodexTurn.self, from: Data(#"{"id":"A","status":"completed"}"#.utf8)))
+        } else { observation = .threadStatusChanged(threadId: "delayed-hook", status: idle) }
+        coordinator.handleNotification(observation, at: start.addingTimeInterval(2))
+        state.apply(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: "delayed-hook", prompt: QuestionPrompt(title: "Choose", options: ["Yes"]), timestamp: start.addingTimeInterval(1)))
+            : .permissionRequested(PermissionRequested(sessionID: "delayed-hook", request: PermissionRequest(title: "Approve", summary: "Tool", affectedPath: ""), timestamp: start.addingTimeInterval(1))))
+        let expected = state
+        try await coordinator.identifyLatestTurn(threadID: "delayed-hook") { nil }
+        coordinator.finishThreadSynchronization()
+        #expect(state == expected)
+        let requestID = try #require(state.session(id: "delayed-hook")?.actionableRequestID)
+        state.apply(.actionableStateResolved(ActionableStateResolved(sessionID: "delayed-hook", summary: "Resolved",
+            timestamp: start.addingTimeInterval(4), resolvedRequestID: requestID)))
+        #expect(state.session(id: "delayed-hook")?.actionableRequestID == nil)
+    }
+
     @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"])
     func bufferedWaitingStatusCannotRestoreCompletedControls(flag: String) throws {
         let start = Date(timeIntervalSince1970: 10_000)

@@ -9,6 +9,34 @@ import Testing
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
     @Test(arguments: [false, true])
+    func attachmentPreservesUnattributedActivityOnlyWhenEvidenceIsAbsent(explicitUnknown: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "first-evidence", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)
+        if explicitUnknown { session.completionEvidence = SessionCompletionEvidence(activity: nil) }
+        var state = SessionState(sessions: [session])
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "A done", timestamp: start.addingTimeInterval(1)))
+        state.apply(first)
+        relay.notifyEvent(first, session: state.session(id: session.id))
+        var pending = try #require(state.session(id: session.id))
+        pending.lastActivityAt = start.addingTimeInterval(3)
+        pending.phase = .running
+        state = SessionState(sessions: [pending])
+        let identified = state.identifyCodexTurn(sessionID: session.id, turnID: "B", replacing: pending)
+        #expect(identified)
+        #expect(state.session(id: session.id)?.completionEvidence?.activity == (explicitUnknown ? nil : start.addingTimeInterval(3).timeIntervalSince1970))
+        #expect(state.session(id: session.id)?.completionEvidence?.codexTurnActivityAt == nil)
+        for offset in [4.0, 5.0] {
+            let event = AgentEvent.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "B done", timestamp: start.addingTimeInterval(offset), codexTurnID: "B"))
+            state.apply(event)
+            relay.notifyEvent(event, session: state.session(id: session.id))
+        }
+        #expect(recorder.completionCount == (explicitUnknown ? 1 : 2))
+    }
+
+    @Test(arguments: [false, true])
     func attachedIdentityThenSameIDStartDeliversAfterUnidentifiedCompletion(hasProductionActivity: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)
         let id = "attached-start"

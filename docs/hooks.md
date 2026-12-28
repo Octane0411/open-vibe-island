@@ -179,7 +179,7 @@ receipt, so comparing them can discard an undelivered reply or navigation repair
 These content updates preserve phase, pending controls, activity and completion
 clocks, and never move the display timestamp backward or emit another completion.
 Historical replay retains lifecycle freshness checks regardless of metadata source.
-Codex metadata also retains its own update clock across persistence. An older
+Codex metadata also retains its own update clock across persistence. An older or equal-time
 replayed preview cannot overwrite a newer live value or explicit clear, even if
 no lifecycle event occurred between the metadata updates.
 
@@ -259,6 +259,12 @@ On app-server attachment, the coordinator reads the latest turn summary and
 restores its identity for existing sessions without replacing their controls or
 inventing a production timestamp. Startup notifications wait until this identity
 sync finishes, then apply in arrival order with their original receipt times.
+Buffering has one five-second monotonic deadline across the synchronization.
+Expiry releases observations through normal admission and invalidates late
+identity results. Optional reads and their legacy fallback share that deadline.
+Queued destructive observations retain the request UUID seen on arrival and
+cannot clear a different hook request installed while they waited, even when
+that request carries an earlier issue timestamp.
 Identity restoration leaves lifecycle clocks unchanged, so an older queued
 completion cannot clear a newer hook request. Disconnecting discards that queue,
 and callbacks from an older connection cannot update a replacement connection.
@@ -267,6 +273,10 @@ identity captured before awaiting its result. Intervening unidentified activity
 also invalidates it, including sessions with no completion evidence yet. Attachment-only
 identity is distinguished from an observed completed turn; the next real rollout
 boundary can reopen the session without inventing an attachment-time activity.
+Creating the first evidence record preserves existing unattributed activity;
+an existing evidence record with explicit unknown activity keeps that distinction.
+Discovery retains anonymous start and completion timestamps without inventing
+a turn ID, including through registry persistence.
 An observed same-ID start supplies its missing start time without erasing
 production activity. An untagged idle status consumes the attachment-only marker;
 it cannot make a completed turn appear unobserved again.
