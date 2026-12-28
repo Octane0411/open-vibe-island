@@ -142,6 +142,8 @@ public struct SessionState: Equatable, Sendable {
         default: return true
         }
         guard let session = sessionsByID[id] else { return true }
+        if case let .sessionCompleted(payload) = event.originalEvent,
+           isLaterCodexCompletion(payload, than: session) { return true }
         if let completedCodexTurnID, let currentTurnID = session.completionEvidence?.codexTurnID,
            completedCodexTurnID != currentTurnID { return false }
         if let activityCodexTurnID, let currentTurnID = session.completionEvidence?.codexTurnID,
@@ -197,6 +199,7 @@ public struct SessionState: Equatable, Sendable {
     public func isNewCompletion(_ payload: SessionCompleted) -> Bool {
         guard accepts(.sessionCompleted(payload)),
               let previous = sessionsByID[payload.sessionID] else { return false }
+        if isLaterCodexCompletion(payload, than: previous) { return true }
         if let completedAt = previous.lastCompletionAt, payload.timestamp <= completedAt { return false }
         if let turnID = payload.codexTurnID, turnID == previous.completionEvidence?.codexTurnID,
            previous.completionEvidence?.codexTurnIdentityOnly == true { return true }
@@ -205,6 +208,25 @@ public struct SessionState: Equatable, Sendable {
            completedAt != previous.antigravityMetadata?.turn?.completedAt { return true }
         return previous.phase != .completed
             || (previous.lastActivityAt ?? .distantPast) > (previous.lastCompletionAt ?? previous.updatedAt)
+    }
+
+    /// A bounded rollout read can find a completion without its start. Only
+    /// production evidence after the retained completed turn can replace its ID.
+    private func isLaterCodexCompletion(_ payload: SessionCompleted, than session: AgentSession) -> Bool {
+        guard session.tool == .codex, session.phase == .completed,
+              session.actionableRequestID == nil, payload.resolvedRequestID == nil,
+              let turnID = payload.codexTurnID,
+              let completedAt = payload.codexTurnCompletedAt,
+              payload.codexTurnStartedAt == nil,
+              let previousID = session.completionEvidence?.codexTurnID, turnID != previousID,
+              session.completionEvidence?.codexTurnIdentityOnly != true,
+              let lifecycleCompletion = session.lastCompletionAt,
+              (session.lastActivityAt ?? .distantPast) <= lifecycleCompletion else { return false }
+        let evidence = session.completionEvidence
+        let previousCompletion = evidence?.codexTurnCompletedAt ?? lifecycleCompletion.timeIntervalSince1970
+        let latestProduction = [previousCompletion, evidence?.codexTurnStartedAt,
+                                evidence?.codexTurnActivityAt, evidence?.activity].compactMap { $0 }.max() ?? previousCompletion
+        return completedAt.timeIntervalSince1970 > latestProduction
     }
 
     /// An exact resolution still retires its controls when its lifecycle update
@@ -240,6 +262,11 @@ public struct SessionState: Equatable, Sendable {
             applyRejectedEvent(event)
             return
         }
+        let recoversMissedTurn: Bool = {
+            guard case let .sessionCompleted(payload) = event.originalEvent,
+                  let session = sessionsByID[payload.sessionID] else { return false }
+            return isLaterCodexCompletion(payload, than: session)
+        }()
         recordCompletionEvidence(event, accepted: true)
         switch event.originalEvent {
         case .replayed:
@@ -445,12 +472,12 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.phase = .completed
-            session.summary = payload.summary
+            if !recoversMissedTurn || payload.timestamp >= session.updatedAt { session.summary = payload.summary }
             session.permissionRequest = nil
             session.questionPrompt = nil
             session.actionableRequestAt = nil
-            session.updatedAt = payload.timestamp
-            session.lastCompletionAt = payload.timestamp
+            session.updatedAt = max(session.updatedAt, payload.timestamp)
+            session.lastCompletionAt = max(session.lastCompletionAt ?? .distantPast, payload.timestamp)
             if payload.resolvedRequestID == nil, session.completionEvidence?.codexTurnIdentityOnly == true {
                 session.completionEvidence?.codexTurnIdentityOnly = false
             }

@@ -66,7 +66,10 @@ struct CodexSessionTrackingTests {
             var bytes = try BridgeCodec.encodeLine(.event(event))
             var cursor = 0
             for envelope in try BridgeCodec.decodeLines(from: &bytes, scanCursor: &cursor) {
-                if case let .event(decoded) = envelope { state.apply(decoded) }
+                if case let .event(decoded) = envelope {
+                    #expect(decoded == event)
+                    state.apply(decoded)
+                }
             }
         }
         #expect(state.session(id: "production-completion")?.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
@@ -172,6 +175,47 @@ struct CodexSessionTrackingTests {
         for _ in 0..<20 { watcher.sync(targets: [CodexRolloutWatchTarget(sessionID: "missing-start", transcriptPath: file.path)]) }
         #expect(recorder.events.contains { if case .sessionCompleted = $0 { return true }; return false })
         #expect(!recorder.events.contains { if case let .activityUpdated(p) = $0 { return p.startsNewTurn == true }; return false })
+        let start = Date(timeIntervalSince1970: 1_793_581_200)
+        let recovered = try #require(recorder.events.compactMap { event -> SessionCompleted? in
+            if case let .sessionCompleted(payload) = event { return payload }; return nil
+        }.last)
+        #expect(recovered.codexTurnStartedAt == nil)
+        for delayedIdle in [false, true] {
+            var state = SessionState(sessions: [AgentSession(id: "missing-start", title: "Codex", tool: .codex,
+                phase: .running, summary: "A working", updatedAt: start)])
+            let first = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "missing-start", summary: "A done",
+                timestamp: start.addingTimeInterval(1), codexTurnID: "A"))
+            let deliveries = RolloutWireRecorder()
+            let relay = WatchNotificationRelay(eventSink: { event in
+                if case .sessionCompleted = event { deliveries.append(first) }
+            })
+            state.apply(first)
+            relay.notifyEvent(first, session: state.session(id: "missing-start"))
+            if delayedIdle {
+                state.apply(.activityUpdated(SessionActivityUpdated(sessionID: "missing-start", summary: "Idle",
+                    phase: .completed, timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+            }
+            #expect(state.accepts(.sessionCompleted(recovered)))
+            #expect(state.isNewCompletion(recovered))
+            state.apply(.sessionCompleted(recovered))
+            relay.notifyEvent(.sessionCompleted(recovered), session: state.session(id: "missing-start"))
+            #expect(state.session(id: "missing-start")?.completionEvidence?.codexTurnID == "B")
+            #expect(state.session(id: "missing-start")?.updatedAt == start.addingTimeInterval(delayedIdle ? 5 : 4))
+            #expect(deliveries.events.count == 2)
+            #expect(!state.isNewCompletion(recovered))
+            #expect(!state.accepts(first))
+            let delayedOld = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "missing-start", summary: "Old A",
+                timestamp: start.addingTimeInterval(10), codexTurnID: "A", codexTurnCompletedAt: start.addingTimeInterval(1)))
+            #expect(!state.accepts(delayedOld))
+            for phase in [SessionPhase.running, .waitingForApproval] {
+                var current = try #require(state.session(id: "missing-start"))
+                current.phase = phase
+                let active = SessionState(sessions: [current])
+                let later = AgentEvent.sessionCompleted(SessionCompleted(sessionID: "missing-start", summary: "Unknown turn",
+                    timestamp: start.addingTimeInterval(10), codexTurnID: "C"))
+                #expect(!active.accepts(later))
+            }
+        }
     }
 
     @Test(arguments: [false, true])

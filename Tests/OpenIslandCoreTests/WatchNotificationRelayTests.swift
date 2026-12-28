@@ -368,7 +368,8 @@ struct WatchNotificationRelayTests {
         #expect(before.completionEvidence?.codexTurnCompletedAt == start.addingTimeInterval(1).timeIntervalSince1970)
         let old = CodexRolloutSnapshot(summary: "A done", phase: .completed, updatedAt: start.addingTimeInterval(1), isCompleted: true, turnID: "A")
         let next = CodexRolloutSnapshot(summary: "B done", phase: .completed, updatedAt: start.addingTimeInterval(4),
-                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(boundaryOffset))
+                                       isCompleted: true, turnID: "B", turnStartedAt: start.addingTimeInterval(boundaryOffset),
+                                       turnCompletedAt: start.addingTimeInterval(4))
         let events = CodexRolloutReducer.events(from: old, to: next, sessionID: id, transcriptPath: "/tmp/folded-after-idle")
         for _ in 0..<2 {
             for event in events {

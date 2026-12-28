@@ -7,6 +7,75 @@ import OpenIslandCore
 @Suite(.serialized)
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true], [false, true])
+    func recoveredRequestAlertsOnlyOnceAfterPresentation(isQuestion: Bool, initiallySuppressed: Bool) throws {
+        let model = AppModel(sessionPersistenceEnabled: false)
+        model.suppressFrontmostNotifications = false
+        let pending = Self.pendingSession(isQuestion: isQuestion)
+        var running = pending
+        running.phase = .running
+        running.permissionRequest = nil
+        running.questionPrompt = nil
+        running.actionableRequestAt = nil
+        model.state = SessionState(sessions: [running])
+        let event: AgentEvent = isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: pending.id, prompt: try #require(pending.questionPrompt), timestamp: pending.updatedAt))
+            : .permissionRequested(PermissionRequested(sessionID: pending.id, request: try #require(pending.permissionRequest), timestamp: pending.updatedAt))
+        if initiallySuppressed {
+            model.notchStatus = .opened
+            model.notchOpenReason = .hover
+        } else {
+            model.notchStatus = .closed
+        }
+        model.applyTrackedEvent(.replayed(event))
+        if initiallySuppressed {
+            #expect(model.notchOpenReason == .hover)
+            model.notchClose()
+            model.applyTrackedEvent(.replayed(event))
+        }
+        #expect(model.notchStatus == .opened)
+        #expect(model.notchOpenReason == .notification)
+        model.notchClose()
+        model.applyTrackedEvent(.replayed(event))
+        #expect(model.notchStatus == .closed)
+        #expect(model.state.session(id: pending.id)?.actionableRequestID == pending.actionableRequestID)
+        let replacement = Self.pendingSession(isQuestion: isQuestion)
+        model.applyTrackedEvent(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: pending.id, prompt: try #require(replacement.questionPrompt), timestamp: pending.updatedAt.addingTimeInterval(1)))
+            : .permissionRequested(PermissionRequested(sessionID: pending.id, request: try #require(replacement.permissionRequest), timestamp: pending.updatedAt.addingTimeInterval(1))))
+        #expect(model.notchStatus == .opened)
+        #expect(model.state.session(id: pending.id)?.actionableRequestID == replacement.actionableRequestID)
+    }
+
+    @Test(arguments: [false, true])
+    func completionWithoutStartNotifiesForANewerProductionTurn(delayedIdle: Bool) {
+        let events = AppWatchEventRecorder()
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        model.suppressFrontmostNotifications = false
+        model.isResolvingInitialLiveSessions = false
+        let start = Date.now.addingTimeInterval(-20)
+        let id = "missing-turn-boundary"
+        model.state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        model.applyTrackedEvent(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done",
+            timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        model.notchClose()
+        if delayedIdle {
+            model.applyTrackedEvent(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "Idle", phase: .completed,
+                timestamp: start.addingTimeInterval(5), isStatusObservation: true)))
+        }
+        let completion = AgentEvent.sessionCompleted(SessionCompleted(sessionID: id, summary: "B done",
+            timestamp: start.addingTimeInterval(4), codexTurnID: "B", codexTurnCompletedAt: start.addingTimeInterval(4)))
+        model.applyTrackedEvent(completion, ingress: .rollout)
+        #expect(model.state.session(id: id)?.completionEvidence?.codexTurnID == "B")
+        #expect(events.completionCount == 2)
+        #expect(model.notchStatus == .opened)
+        model.notchClose()
+        model.applyTrackedEvent(.replayed(completion))
+        #expect(model.notchStatus == .closed)
+        #expect(events.completionCount == 2)
+    }
+
+    @Test(arguments: [false, true], [false, true])
     func denialResolutionBeforeSendReturnPreservesSurfaceOwnership(usesAction: Bool, replacement: Bool) async throws {
         let sender = ControlledActionSender()
         defer { sender.finishAll() }

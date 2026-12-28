@@ -904,7 +904,8 @@ public enum CodexRolloutReducer {
                             timestamp: timestamp,
                             isInterrupt: newSnapshot.isInterrupted,
                             codexTurnID: newSnapshot.turnID,
-                            codexTurnCompletedAt: newSnapshot.turnCompletedAt
+                            codexTurnCompletedAt: newSnapshot.turnCompletedAt,
+                            codexTurnStartedAt: newSnapshot.turnStartedAt
                         )
                     )
                 )
