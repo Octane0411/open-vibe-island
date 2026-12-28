@@ -120,7 +120,7 @@ public struct SessionState: Equatable, Sendable {
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .sessionMetadataUpdated(p):
             guard event.isReplay else { return true }
-            if let metadataAt = sessionsByID[p.sessionID]?.codexMetadataUpdatedAt, p.timestamp < metadataAt { return false }
+            if let metadataAt = sessionsByID[p.sessionID]?.codexMetadataUpdatedAt, p.timestamp <= metadataAt { return false }
             (id, timestamp, resolvedRequestID) = (p.sessionID, p.timestamp, nil)
         case let .claudeSessionMetadataUpdated(p):
             guard event.isReplay else { return true }

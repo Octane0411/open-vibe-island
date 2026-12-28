@@ -4,6 +4,29 @@ import Testing
 
 struct ReplayIntegrationTests {
     @Test(arguments: [false, true])
+    func replayCannotRestoreSupersededEqualClock(cleared: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "equal-metadata", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let a = AgentEvent.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "equal-metadata",
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "A"), timestamp: start.addingTimeInterval(2)))
+        state.apply(a)
+        state.apply(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "equal-metadata",
+            codexMetadata: cleared ? CodexSessionMetadata() : CodexSessionMetadata(lastAssistantMessage: "B"), timestamp: start.addingTimeInterval(1))))
+        let expected = state
+        state.apply(.replayed(a))
+        #expect(state == expected)
+        let record = CodexTrackedSessionRecord(session: try #require(state.session(id: "equal-metadata")))
+        state = SessionState(sessions: [try JSONDecoder().decode(CodexTrackedSessionRecord.self, from: JSONEncoder().encode(record)).session])
+        let restored = state
+        state.apply(.replayed(a))
+        #expect(state == restored)
+        state.apply(.replayed(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "equal-metadata",
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "C"), timestamp: start.addingTimeInterval(3)))))
+        #expect(state.session(id: "equal-metadata")?.codexMetadata?.lastAssistantMessage == "C")
+    }
+
+    @Test(arguments: [false, true])
     func replayMetadataCannotReplaceANewerValueOrClear(cleared: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)
         var state = SessionState(sessions: [AgentSession(id: "metadata-clock", title: "Codex", tool: .codex,
