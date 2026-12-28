@@ -47,6 +47,11 @@ limit, including the session baseline captured before each session's first queue
 event. Baselines allow replay when the session started before connection.
 Exceeding the limit closes the connection. Recovery is connection-scoped, not
 durable history across disconnects or server restarts.
+Registration request entries are indexed by session, request UUID, and action
+kind. Installing a new pending request marks only its indexed entries; later
+entries for that request are classified as they arrive. Unchanged pending state
+does not rescan the backlog. Started-session membership is indexed as well, and
+the retention budget includes request-index accounting.
 
 Server output uses per-client FIFO queues and nonblocking readiness callbacks.
 Each callback writes at most 64 KiB. A client is disconnected if unsent output

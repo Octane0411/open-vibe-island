@@ -25,6 +25,36 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test
+    func largeRegistrationBacklogRetainsNonblockingQuestions() throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        server.updateStateSnapshot(SessionState(sessions: [AgentSession(id: "backlog", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: .now)]))
+        let observer = try connectRawClient(to: url)
+        defer { close(observer) }
+        _ = try readThroughEnvelope(from: observer) { if case .hello = $0 { return true }; return false }
+        let helper = try connectRawClient(to: url)
+        defer { close(helper) }
+        _ = try readThroughEnvelope(from: helper) { if case .hello = $0 { return true }; return false }
+        let count = 1_000
+        for index in 0..<count {
+            try writeAll(BridgeCodec.encodeLine(.command(.requestQuestion(sessionID: "backlog",
+                prompt: QuestionPrompt(title: "Question \(index)", options: ["Yes"])))), to: helper)
+            #expect(try readThroughResponse(from: helper).last == .response(.acknowledged))
+        }
+        try writeAll(BridgeCodec.encodeLine(.command(.registerClient(role: .observer))), to: observer)
+        let replay = try readThroughResponse(from: observer)
+        let questions = replay.compactMap { envelope -> QuestionPrompt? in
+            guard case let .event(event) = envelope, case let .questionAsked(payload) = event.originalEvent else { return nil }
+            return payload.prompt
+        }
+        #expect(questions.count == count)
+        #expect(questions.last?.title == "Question 999")
+    }
+
     @Test(arguments: [false, true])
     func writeHalfClosedClientReceivesQueuedReplies(largeReplay: Bool) throws {
         let url = BridgeSocketLocation.uniqueTestURL()
