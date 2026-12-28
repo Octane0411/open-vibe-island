@@ -53,6 +53,24 @@ public struct SessionState: Equatable, Sendable {
         return sessionsByID[id]
     }
 
+    /// A current-turn read establishes identity without advancing lifecycle or
+    /// production clocks. An intervening identified event wins over that read.
+    @discardableResult
+    public mutating func identifyCodexTurn(sessionID: String, turnID: String, replacing expectedTurnID: String?) -> Bool {
+        guard var session = sessionsByID[sessionID], session.tool == .codex,
+              session.completionEvidence?.codexTurnID == expectedTurnID,
+              expectedTurnID != turnID else { return false }
+        let previous = session.completionEvidence
+        let attributedAt = [previous?.codexTurnActivityAt, previous?.codexTurnStartedAt, previous?.codexTurnCompletedAt]
+            .compactMap { $0 }.max() ?? -.infinity
+        let unassignedActivity = (previous?.activity).flatMap { $0 > attributedAt ? Date(timeIntervalSince1970: $0) : nil }
+        var evidence = SessionCompletionEvidence(activity: unassignedActivity, codexTurnID: turnID)
+        evidence.codexTurnActivityAt = nil
+        session.completionEvidence = evidence
+        upsert(session)
+        return true
+    }
+
     /// Historical context uses lifecycle freshness. Live context follows delivery
     /// order: producer timestamps cannot be compared with another source's
     /// lifecycle receipt time (for example Codex app-server status).

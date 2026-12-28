@@ -8,7 +8,7 @@ import OpenIslandCore
 struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
     func successfulDenialDoesNotReopenCompletionNotification(usesAction: Bool) async throws {
-        let model = AppModel(bridgeCommandSender: { _ in })
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { _ in })
         model.suppressFrontmostNotifications = false
         let pending = Self.pendingSession(isQuestion: false)
         let request = try #require(pending.permissionRequest)
@@ -52,7 +52,7 @@ struct BridgeEventIntegrationTests {
     func staleCardCannotSendForItsReplacement(isQuestion: Bool) async throws {
         let sender = ControlledActionSender()
         defer { sender.finishAll() }
-        let model = AppModel(bridgeCommandSender: { try await sender.send($0) })
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { try await sender.send($0) })
         let oldCard = Self.pendingSession(isQuestion: isQuestion)
         let replacement = Self.pendingSession(isQuestion: isQuestion)
         model.state = SessionState(sessions: [replacement])
@@ -75,7 +75,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
     func foldedRolloutAfterReconnectNotifiesWithoutReplacingIdlePresentation(isQuestion: Bool) throws {
         let recorder = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
         let start = Date.now.addingTimeInterval(-20)
         let id = "reconnected-folded-turn"
         model.state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
@@ -88,7 +88,8 @@ struct BridgeEventIntegrationTests {
             : .permissionRequested(PermissionRequested(sessionID: id, request: PermissionRequest(id: requestID, title: "Approve", summary: "Tool", affectedPath: "/tmp"), timestamp: start.addingTimeInterval(3))))
         model.applyTrackedEvent(.actionableStateResolved(ActionableStateResolved(sessionID: id, summary: "Resolved",
                                                                                 timestamp: start.addingTimeInterval(3.5), resolvedRequestID: requestID)))
-        for event in CodexAppServerStatusReducer.events(threadID: id, status: CodexThreadStatus(type: .idle, activeFlags: []),
+        let idle = try JSONDecoder().decode(CodexThreadStatus.self, from: Data(#"{"type":"idle","activeFlags":[]}"#.utf8))
+        for event in CodexAppServerStatusReducer.events(threadID: id, status: idle,
                                                        session: model.state.session(id: id), at: start.addingTimeInterval(5)) {
             model.applyTrackedEvent(event)
         }
@@ -114,7 +115,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: ["A", "B"])
     func rolloutWatcherBehindReceiverCannotReopenItsCompletedTurn(receiverTurn: String) throws {
         let recorder = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
         let start = Date.now.addingTimeInterval(-20)
         model.state = SessionState(sessions: [AgentSession(id: "receiver-ahead", title: "Codex", tool: .codex,
                                                          phase: .running, summary: "Working", updatedAt: start)])
@@ -138,7 +139,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
     func rolloutNewTurnReopensCompletedSessionAndDeliversCompletion(splitPoll: Bool) throws {
         let recorder = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { recorder.append($0) }))
         let start = Date.now.addingTimeInterval(-20)
         model.state = SessionState(sessions: [AgentSession(id: "rollout-turns", title: "Codex", tool: .codex,
                                                          phase: .running, summary: "Working", updatedAt: start)])
@@ -187,7 +188,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
     func staleMatchingCleanupRetiresIslandControls(isQuestion: Bool) throws {
         let events = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
         let start = Date.now.addingTimeInterval(-20)
         let id = UUID()
         model.state = SessionState(sessions: [AgentSession(id: "late-card", title: "Codex", tool: .codex,
@@ -213,7 +214,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true], [false, true])
     func delayedCodexStatusStillAllowsCurrentWatchCompletion(identifiedTurn: Bool, becomesIdle: Bool) throws {
         let events = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
         let start = Date.now.addingTimeInterval(-20)
         model.state = SessionState(sessions: [AgentSession(id: "status-order", title: "Codex", tool: .codex,
                                                          phase: .running, summary: "Working", updatedAt: start)])
@@ -239,7 +240,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: ["activity", "actionable", "completion"], [false, true])
     func rejectedCleanupRetiresOnlyItsWatchRequest(kind: String, hasNewRequest: Bool) {
         let events = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
         let start = Date.now.addingTimeInterval(-10)
         let request = PermissionRequest(title: "Old", summary: "Old tool", affectedPath: "/tmp")
         model.state = SessionState(sessions: [AgentSession(
@@ -304,6 +305,7 @@ struct BridgeEventIntegrationTests {
     func approvalKeepsIdentityUntilBridgeCleanup(approved: Bool, usesAction: Bool) async throws {
         let events = AppWatchEventRecorder()
         let model = AppModel(
+            sessionPersistenceEnabled: false,
             watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }),
             bridgeCommandSender: { _ in throw BridgeTransportError.notConnected }
         )
@@ -345,7 +347,7 @@ struct BridgeEventIntegrationTests {
 
     @Test(arguments: [false, true], [false, true])
     func completionMonitoringDistinguishesReplayFromLiveEvents(isReplay: Bool, isHookManaged: Bool) throws {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let timestamp = Date.now.addingTimeInterval(-10)
         var completed = AgentSession(
             id: "replay-liveness", title: "Codex", tool: .codex,
@@ -377,7 +379,7 @@ struct BridgeEventIntegrationTests {
     @Test
     func lateRolloutCompletionCanNotifyWatchWithoutChangingLocalState() {
         let events = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
         let timestamp = Date.now.addingTimeInterval(-10)
         var completed = AgentSession(id: "late-watch", title: "Codex", tool: .codex,
                                      phase: .completed, summary: "App-server completed", updatedAt: timestamp.addingTimeInterval(3))
@@ -394,7 +396,7 @@ struct BridgeEventIntegrationTests {
 
     @Test
     func answeringKeepsQuestionContextUntilBridgeResolution() async throws {
-        let model = AppModel(bridgeCommandSender: { _ in throw BridgeTransportError.responseTimedOut })
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { _ in throw BridgeTransportError.responseTimedOut })
         let timestamp = Date.now
         let prompt = QuestionPrompt(title: "Choose", options: ["Yes"])
         let pending = AgentSession(
@@ -422,7 +424,7 @@ struct BridgeEventIntegrationTests {
     func retryClearsErrorAndSuccessKeepsIdentity(isQuestion: Bool) async throws {
         let sender = ControlledActionSender()
         defer { sender.finishAll() }
-        let model = AppModel(bridgeCommandSender: { try await sender.send($0) })
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { try await sender.send($0) })
         let pending = Self.pendingSession(isQuestion: isQuestion)
         model.state = SessionState(sessions: [pending])
         model.notchStatus = .opened
@@ -450,7 +452,7 @@ struct BridgeEventIntegrationTests {
 
     @Test
     func disconnectedClientReportsFailureWithoutClearingApproval() async throws {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let pending = Self.pendingSession(isQuestion: false)
         model.state = SessionState(sessions: [pending])
         let task = try #require(model.approvePermission(for: pending.id, requestID: pending.actionableRequestID, approved: true))
@@ -464,7 +466,7 @@ struct BridgeEventIntegrationTests {
     func lateFailureCannotChangeNewerActionFeedback(change: String, isQuestion: Bool) async throws {
         let sender = ControlledActionSender()
         defer { sender.finishAll() }
-        let model = AppModel(bridgeCommandSender: { try await sender.send($0) })
+        let model = AppModel(sessionPersistenceEnabled: false, bridgeCommandSender: { try await sender.send($0) })
         let pending = Self.pendingSession(isQuestion: isQuestion)
         model.state = SessionState(sessions: [pending])
         let oldSend = try #require(Self.sendAction(model, session: pending, isQuestion: isQuestion))
@@ -516,7 +518,7 @@ struct BridgeEventIntegrationTests {
     @Test(arguments: [false, true])
     func watchReceivesFirstCompletionAfterLocalCompletion(denied: Bool) {
         let events = AppWatchEventRecorder()
-        let model = AppModel(watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
+        let model = AppModel(sessionPersistenceEnabled: false, watchRelay: WatchNotificationRelay(eventSink: { events.append($0) }))
         let timestamp = Date.now.addingTimeInterval(-10)
         let request = PermissionRequest(title: "Approve", summary: "Tool", affectedPath: "/tmp")
         let pending = AgentSession(id: "watch-completion", title: "Codex", tool: .codex,
@@ -543,7 +545,7 @@ struct BridgeEventIntegrationTests {
 
     @Test(arguments: ["waitingOnApproval", "waitingOnUserInput"], [false, true])
     func appServerStatusPreservesHookIdentity(flag: String, missedHook: Bool) throws {
-        let model = AppModel()
+        let model = AppModel(sessionPersistenceEnabled: false)
         let timestamp = Date.now.addingTimeInterval(-1)
         let request = PermissionRequest(title: "Real hook", summary: "Tool", affectedPath: "/tmp")
         let pending = AgentSession(id: "hook-identity", title: "Codex", tool: .codex,

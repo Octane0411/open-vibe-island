@@ -8,6 +8,46 @@ import Testing
 /// for one session left every later entry pinned in `pendingRequests` and
 /// the watch SSE stream stuck on stale "actionable" badges.
 struct WatchNotificationRelayTests {
+    @Test(arguments: [false, true], [false, true])
+    func unidentifiedCompletionAfterNewRequestDoesNotInheritOldTurn(isQuestion: Bool, denied: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let id = "identified-then-unknown"
+        var state = SessionState(sessions: [AgentSession(id: id, title: "Codex", tool: .codex,
+            phase: .running, summary: "A working", updatedAt: start)])
+        let recorder = WatchEventRecorder()
+        let relay = WatchNotificationRelay(eventSink: { recorder.append($0) })
+        func apply(_ event: AgentEvent) {
+            #expect(state.accepts(event))
+            state.apply(event)
+            relay.notifyEvent(event, session: state.session(id: id))
+        }
+        apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "A done", timestamp: start.addingTimeInterval(1), codexTurnID: "A")))
+        let requestID = UUID()
+        let requestAt = start.addingTimeInterval(2)
+        apply(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: id, prompt: QuestionPrompt(id: requestID, title: "B question", options: []), timestamp: requestAt))
+            : .permissionRequested(PermissionRequested(sessionID: id, request: PermissionRequest(id: requestID, title: "B tool", summary: "Approve", affectedPath: ""), timestamp: requestAt)))
+        let resolvedAt = start.addingTimeInterval(3)
+        if denied {
+            apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "Denied", timestamp: resolvedAt,
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: requestAt)))
+        } else {
+            apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "Resolved", phase: .running, timestamp: resolvedAt,
+                resolvedRequestID: requestID, resolvedRequestIssuedAt: requestAt)))
+        }
+        #expect(state.session(id: id)?.completionEvidence?.codexTurnID == "A")
+        for offset in [4.0, 5.0] {
+            apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "B done", timestamp: start.addingTimeInterval(offset))))
+        }
+        #expect(recorder.completionCount == 2)
+        #expect(recorder.resolvedIDs == [requestID.uuidString])
+        apply(.activityUpdated(SessionActivityUpdated(sessionID: id, summary: "B boundary", phase: .running,
+            timestamp: start.addingTimeInterval(5), codexTurnID: "B", startsNewTurn: true,
+            codexTurnStartedAt: start.addingTimeInterval(1.5))))
+        apply(.sessionCompleted(SessionCompleted(sessionID: id, summary: "B identified", timestamp: start.addingTimeInterval(6), codexTurnID: "B")))
+        #expect(recorder.completionCount == 2)
+    }
+
     @Test(arguments: [false, true])
     func replayedRequestsDeliverOncePerUUID(isQuestion: Bool) {
         let recorder = WatchEventRecorder()

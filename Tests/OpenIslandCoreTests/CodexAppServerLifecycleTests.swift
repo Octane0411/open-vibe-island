@@ -3,6 +3,55 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexAppServerLifecycleTests {
+    @Test(arguments: ["modern", "legacy", "empty", "disconnect"])
+    func latestTurnUsesOneSummaryWithLegacyReadFallback(scenario: String) async throws {
+        let client = CodexAppServerClient()
+        let pipe = Pipe()
+        client.stdin = pipe.fileHandleForWriting
+        client.requestTimeoutSeconds = 2
+        defer {
+            client.stop()
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
+        }
+        let server = runMockServer {
+            for index in 0..<(scenario == "legacy" ? 2 : 1) {
+                let request = try #require(JSONSerialization.jsonObject(with: pipe.fileHandleForReading.availableData) as? [String: Any])
+                let params = try #require(request["params"] as? [String: Any])
+                #expect(params["threadId"] as? String == "attached")
+                if scenario == "disconnect" { client.stop(); return }
+                let id = try #require(request["id"] as? Int)
+                let response: [String: Any]
+                if index == 0 {
+                    #expect(request["method"] as? String == "thread/turns/list")
+                    #expect(params["limit"] as? Int == 1)
+                    #expect(params["sortDirection"] as? String == "desc")
+                    response = scenario == "legacy"
+                        ? ["id": id, "error": ["code": -32601, "message": "Method not found"]]
+                        : ["id": id, "result": ["data": scenario == "empty" ? [] : [["id": "B", "status": "inProgress"]]]]
+                } else {
+                    #expect(request["method"] as? String == "thread/read")
+                    #expect(params["includeTurns"] as? Bool == true)
+                    response = ["id": id, "result": ["thread": ["id": "attached", "cwd": "/tmp", "preview": "", "modelProvider": "openai",
+                        "createdAt": 1, "updatedAt": 2, "ephemeral": false, "status": ["type": "active"],
+                        "turns": [["id": "A", "status": "completed"], ["id": "B", "status": "inProgress"]]]]]
+                }
+                var data = try JSONSerialization.data(withJSONObject: response)
+                data.append(10)
+                client.handleIncomingData(data)
+            }
+        }
+        if scenario == "disconnect" {
+            do {
+                _ = try await client.latestTurn(threadID: "attached")
+                Issue.record("Expected disconnection")
+            } catch CodexAppServerError.disconnected { }
+        } else {
+            #expect(try await client.latestTurn(threadID: "attached")?.id == (scenario == "empty" ? nil : "B"))
+        }
+        try await server.value
+    }
+
     @Test
     func desktopExecutableResolvesBothBundleLayoutsWithoutUsingPathCLI() {
         let bundle = URL(fileURLWithPath: "/Applications/Renamed Desktop.app")

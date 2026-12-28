@@ -174,7 +174,13 @@ public final class WatchNotificationRelay: @unchecked Sendable {
     private func admitCompletionDelivery(_ payload: SessionCompleted, session: AgentSession) -> Bool {
         queue.sync {
             let turnCompletion = payload.antigravityMetadata?.turn?.completedAt
-            let turnID = payload.codexTurnID ?? session.completionEvidence?.codexTurnID
+            let evidence = session.completionEvidence
+            let attributedAt = [evidence?.codexTurnActivityAt, evidence?.codexTurnStartedAt, evidence?.codexTurnCompletedAt]
+                .compactMap { $0 }.max() ?? -.infinity
+            let hasUnidentifiedActivity = (evidence?.activity ?? -.infinity) > attributedAt
+            // An unlabelled request after the last attributed activity may
+            // belong to a later turn whose boundary has not arrived yet.
+            let turnID = payload.codexTurnID ?? (hasUnidentifiedActivity ? nil : evidence?.codexTurnID)
             if let previous = completionDeliveries[payload.sessionID] {
                 if let turnID, turnID == previous.codexTurnID { return false }
                 let matchesCurrentTurn = turnID != nil && turnID == session.completionEvidence?.codexTurnID

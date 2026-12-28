@@ -3,6 +3,38 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexAppServerStatusReducerTests {
+    @Test(arguments: [SessionPhase.completed, .waitingForApproval, .waitingForAnswer])
+    func attachmentIdentifiesCurrentTurnWithoutReplacingControls(phase: SessionPhase) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var session = AgentSession(id: "attached", title: "Codex", tool: .codex, attachmentState: .detached,
+            phase: phase, summary: "Current presentation", updatedAt: start,
+            permissionRequest: phase == .waitingForApproval ? PermissionRequest(title: "Approve", summary: "Tool", affectedPath: "") : nil,
+            questionPrompt: phase == .waitingForAnswer ? QuestionPrompt(title: "Choose", options: []) : nil)
+        session.lastCompletionAt = start
+        session.completionEvidence = SessionCompletionEvidence(activity: start.addingTimeInterval(-1), codexTurnID: "A", codexTurnCompletedAt: start)
+        var state = SessionState(sessions: [session])
+        let identified = state.identifyCodexTurn(sessionID: session.id, turnID: "B", replacing: "A")
+        #expect(identified)
+        let attached = try #require(state.session(id: session.id))
+        #expect(attached.completionEvidence?.codexTurnID == "B")
+        #expect(attached.completionEvidence?.activity == nil)
+        #expect(attached.completionEvidence?.codexTurnStartedAt == nil)
+        #expect(attached.phase == session.phase)
+        #expect(attached.permissionRequest == session.permissionRequest)
+        #expect(attached.questionPrompt == session.questionPrompt)
+        #expect(attached.attachmentState == session.attachmentState)
+        #expect(attached.isProcessAlive == session.isProcessAlive)
+        #expect(attached.updatedAt == session.updatedAt)
+        #expect(attached.lastActivityAt == session.lastActivityAt)
+        #expect(attached.lastCompletionAt == session.lastCompletionAt)
+        #expect(attached.actionableRequestAt == session.actionableRequestAt)
+        #expect(!state.accepts(.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Old", timestamp: start.addingTimeInterval(2), codexTurnID: "A"))))
+        #expect(state.accepts(.sessionCompleted(SessionCompleted(sessionID: session.id, summary: "Current", timestamp: start.addingTimeInterval(2), codexTurnID: "B"))))
+        let replaced = state.identifyCodexTurn(sessionID: session.id, turnID: "C", replacing: "A")
+        #expect(!replaced)
+        #expect(state.session(id: session.id) == attached)
+    }
+
     @Test(arguments: [false, true])
     func changedWaitingKindReplacesOnlyAStatusPlaceholder(permissionFirst: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)

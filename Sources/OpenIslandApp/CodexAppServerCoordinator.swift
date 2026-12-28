@@ -17,9 +17,24 @@ final class CodexAppServerCoordinator {
     @ObservationIgnored
     private var connectTask: Task<Void, Never>?
 
+    @ObservationIgnored
+    private var connectionGeneration = UUID()
+
+    @ObservationIgnored
+    private var isSynchronizingThreads = false
+
+    @ObservationIgnored
+    private var synchronizationStartedAt: Date?
+
+    @ObservationIgnored
+    private var deferredNotifications: [(notification: CodexAppServerNotification, receivedAt: Date)] = []
+
     /// Callback to emit AgentEvents into AppModel.
     @ObservationIgnored
     var onEvent: ((AgentEvent) -> Void)?
+
+    @ObservationIgnored
+    var onTurnIdentified: ((_ sessionID: String, _ turnID: String, _ expectedPreviousID: String?) -> Void)?
 
     /// Callback to log status messages.
     @ObservationIgnored
@@ -50,28 +65,49 @@ final class CodexAppServerCoordinator {
             return
         }
         let codexPath = executableURL.path
+        let generation = UUID()
+        connectionGeneration = generation
 
         connectTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.connectionGeneration == generation, !Task.isCancelled else { return }
+            self.beginThreadSynchronization()
+            defer {
+                if self.connectionGeneration == generation {
+                    self.finishThreadSynchronization()
+                    self.connectTask = nil
+                }
+            }
+            let newClient = CodexAppServerClient(codexPath: codexPath)
             do {
-                let newClient = CodexAppServerClient(codexPath: codexPath)
                 newClient.onNotification = { [weak self] notification in
                     Task { @MainActor [weak self] in
-                        self?.handleNotification(notification)
+                        guard let self, self.connectionGeneration == generation else { return }
+                        self.handleNotification(notification)
                     }
                 }
                 try await newClient.start()
+                guard self.connectionGeneration == generation, !Task.isCancelled else {
+                    newClient.stop()
+                    return
+                }
 
                 self.client = newClient
                 self.isConnected = true
-                self.connectTask = nil
 
                 self.onStatusMessage?("Connected to Codex app-server.")
 
                 // Fetch currently loaded threads and create sessions.
-                await self.syncLoadedThreads()
+                try await self.syncLoadedThreads()
             } catch {
+                newClient.stop()
+                guard self.connectionGeneration == generation else { return }
+                self.deferredNotifications.removeAll()
+                self.isSynchronizingThreads = false
+                self.synchronizationStartedAt = nil
+                self.connectionGeneration = UUID()
                 self.connectTask = nil
+                self.client = nil
+                self.isConnected = false
                 self.onStatusMessage?("Failed to connect to Codex app-server: \(error.localizedDescription)")
             }
         }
@@ -79,6 +115,10 @@ final class CodexAppServerCoordinator {
 
     /// Disconnect and clean up.  Called when Codex.app is no longer running.
     func disconnect() {
+        connectionGeneration = UUID()
+        deferredNotifications.removeAll()
+        isSynchronizingThreads = false
+        synchronizationStartedAt = nil
         connectTask?.cancel()
         connectTask = nil
         client?.stop()
@@ -88,39 +128,71 @@ final class CodexAppServerCoordinator {
 
     // MARK: - Thread sync
 
-    private func syncLoadedThreads() async {
+    private func syncLoadedThreads() async throws {
         guard let client else { return }
-        do {
-            let threads = try await client.listLoadedThreads()
-            var created = 0
-            for thread in threads where !thread.ephemeral {
-                // Skip threads already tracked — re-emitting sessionStarted
-                // rebuilds the AgentSession and would wipe richer state
-                // already accumulated from hooks or rediscovery.
-                if sessionLookup?(thread.id) != nil { continue }
-                emitSessionStarted(from: thread)
+        let threads = try await client.listLoadedThreads()
+        var created = 0
+        for thread in threads where !thread.ephemeral {
+            // Preserve existing sessions: re-emitting sessionStarted
+            // rebuilds the AgentSession and would wipe richer state
+            // already accumulated from hooks or rediscovery.
+            guard !Task.isCancelled else { return }
+            if sessionLookup?(thread.id) == nil {
+                emitSessionStarted(from: thread, at: synchronizationStartedAt ?? .now)
                 created += 1
             }
-            if created > 0 {
-                onStatusMessage?("Synced \(created) new Codex thread(s) from app-server.")
+            let previousTurnID = sessionLookup?(thread.id)?.completionEvidence?.codexTurnID
+            let turn: CodexTurn?
+            do {
+                turn = try await client.latestTurn(threadID: thread.id)
+            } catch CodexAppServerError.rpcError {
+                // A listed thread can unload before its turn is read.
+                continue
             }
-        } catch {
-            onStatusMessage?("Failed to list loaded Codex threads: \(error.localizedDescription)")
+            if let turn, !Task.isCancelled {
+                onTurnIdentified?(thread.id, turn.id, previousTurnID)
+            }
+        }
+        if created > 0 {
+            onStatusMessage?("Synced \(created) new Codex thread(s) from app-server.")
         }
     }
 
     // MARK: - Notification handling
 
-    func handleNotification(_ notification: CodexAppServerNotification) {
+    func beginThreadSynchronization(at timestamp: Date = .now) {
+        isSynchronizingThreads = true
+        synchronizationStartedAt = timestamp
+    }
+
+    func finishThreadSynchronization() {
+        isSynchronizingThreads = false
+        synchronizationStartedAt = nil
+        let notifications = deferredNotifications
+        deferredNotifications.removeAll()
+        for entry in notifications { handleNotification(entry.notification, at: entry.receivedAt) }
+    }
+
+    func handleNotification(_ notification: CodexAppServerNotification, at timestamp: Date = .now) {
+        // Ignored item-level notifications can be frequent during startup.
+        // Only retain notifications that this coordinator will apply.
+        switch notification {
+        case .unknown, .threadNameUpdated: return
+        default: break
+        }
+        if isSynchronizingThreads {
+            deferredNotifications.append((notification, timestamp))
+            return
+        }
         switch notification {
         case .threadStarted(let thread):
             guard !thread.ephemeral else { return }
             guard sessionLookup?(thread.id) == nil else { return }
-            emitSessionStarted(from: thread)
+            emitSessionStarted(from: thread, at: timestamp)
 
         case .threadStatusChanged(let threadId, let status):
             for event in CodexAppServerStatusReducer.events(
-                threadID: threadId, status: status, session: sessionLookup?(threadId), at: .now
+                threadID: threadId, status: status, session: sessionLookup?(threadId), at: timestamp
             ) {
                 onEvent?(event)
             }
@@ -130,7 +202,7 @@ final class CodexAppServerCoordinator {
                 SessionCompleted(
                     sessionID: threadId,
                     summary: "Codex thread closed.",
-                    timestamp: .now,
+                    timestamp: timestamp,
                     isSessionEnd: true
                 )
             ))
@@ -143,7 +215,7 @@ final class CodexAppServerCoordinator {
             break
 
         case .turnStarted(let threadId, let turn):
-            for event in CodexAppServerStatusReducer.resumedEvents(threadID: threadId, session: sessionLookup?(threadId), at: .now, turnID: turn.id) {
+            for event in CodexAppServerStatusReducer.resumedEvents(threadID: threadId, session: sessionLookup?(threadId), at: timestamp, turnID: turn.id) {
                 onEvent?(event)
             }
 
@@ -164,7 +236,7 @@ final class CodexAppServerCoordinator {
                     sessionID: threadId,
                     summary: summary,
                     phase: .completed,
-                    timestamp: .now,
+                    timestamp: timestamp,
                     isStatusObservation: true,
                     codexTurnID: turn.id
                 )
@@ -177,7 +249,7 @@ final class CodexAppServerCoordinator {
 
     // MARK: - Helpers
 
-    private func emitSessionStarted(from thread: CodexThread) {
+    private func emitSessionStarted(from thread: CodexThread, at timestamp: Date = .now) {
         let workspaceName = URL(fileURLWithPath: thread.cwd).lastPathComponent
         let title = thread.name ?? workspaceName
         let summary = thread.preview.isEmpty ? "Codex session." : String(thread.preview.prefix(120))
@@ -197,7 +269,7 @@ final class CodexAppServerCoordinator {
                 origin: .live,
                 initialPhase: phase,
                 summary: summary,
-                timestamp: .now,
+                timestamp: timestamp,
                 jumpTarget: JumpTarget(
                     terminalApp: "Codex.app",
                     workspaceName: workspaceName,
