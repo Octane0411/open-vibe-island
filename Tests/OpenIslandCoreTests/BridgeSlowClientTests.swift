@@ -25,6 +25,44 @@ import Testing
 /// 5. Response reads use the remaining command deadline, including time spent
 ///    writing, and non-response envelopes cannot renew that deadline.
 struct BridgeSlowClientTests {
+    @Test(arguments: [false, true])
+    func writeHalfClosedClientReceivesQueuedReplies(largeReplay: Bool) throws {
+        let url = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: url)
+        try server.start()
+        defer { server.stop() }
+        let client = try connectRawClient(to: url)
+        defer { close(client) }
+        _ = try readThroughEnvelope(from: client) { if case .hello = $0 { return true }; return false }
+        let title = String(repeating: "reply", count: 40_000)
+        let command: BridgeCommand
+        if largeReplay {
+            let session = AgentSession(id: "half-close", title: "Codex", tool: .codex,
+                phase: .running, summary: "Working", updatedAt: .now)
+            server.updateStateSnapshot(SessionState(sessions: [session]))
+            #expect(try BridgeCommandClient(socketURL: url).send(.requestQuestion(sessionID: session.id,
+                prompt: QuestionPrompt(title: title, options: ["Yes"]))) == .acknowledged)
+            command = .registerClient(role: .observer)
+        } else {
+            command = .processOpenCodeHook(OpenCodeHookPayload(hookEventName: .sessionStart, sessionID: "half-close", cwd: "/tmp"))
+        }
+        try writeAll(BridgeCodec.encodeLine(.command(command)), to: client)
+        try #require(shutdown(client, SHUT_WR) == 0)
+        let replies = try readThroughResponse(from: client)
+        #expect(replies.last == .response(.acknowledged))
+        if largeReplay {
+            #expect(replies.contains {
+                if case let .event(event) = $0, case let .questionAsked(payload) = event.originalEvent {
+                    return payload.prompt.title == title
+                }
+                return false
+            })
+        }
+        var byte: UInt8 = 0
+        #expect(read(client, &byte, 1) == 0)
+        #expect(try BridgeCommandClient(socketURL: url).send(.registerClient(role: .observer)) == .acknowledged)
+    }
+
     @Test
     func replayedDisconnectDoesNotResumeAnAlreadyCompletedSession() throws {
         let url = BridgeSocketLocation.uniqueTestURL()

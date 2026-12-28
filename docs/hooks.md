@@ -20,7 +20,9 @@ Blocking hook sources receive a `BridgeResponse` through `OpenIslandHooks` stdou
 ## Observer registration and output
 
 Bridge events go only to clients registered as observers. Hook helpers receive
-the bridge greeting and their own response. On first registration, an observer
+the bridge greeting and their own response. A caller may close its write half
+while awaiting replies; queued output drains before closure and keeps its
+original deadline. On first registration, an observer
 receives session context and any pending blocking permission or question requests
 before its registration acknowledgement. Catch-up goes only to that observer;
 repeated registration on the same connection does not replay it. Pending hook

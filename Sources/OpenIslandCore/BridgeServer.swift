@@ -27,6 +27,7 @@ public final class BridgeServer: @unchecked Sendable {
         var role: BridgeClientRole?
         var buffer = Data()
         var scanCursor = 0
+        var hasReadEOF = false
         var awaitingRegistration = true
         var registrationEvents: [RegistrationEvent] = []
         var registrationBytes = 0
@@ -317,7 +318,7 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func readAvailableData(from clientID: UUID) {
-        guard var client = clients[clientID] else {
+        guard var client = clients[clientID], !client.hasReadEOF else {
             return
         }
 
@@ -359,7 +360,17 @@ public final class BridgeServer: @unchecked Sendable {
             }
 
             if bytesRead == 0 {
-                removeClient(clientID)
+                if client.output.isEmpty {
+                    removeClient(clientID)
+                } else {
+                    // A caller can finish writing while still awaiting replies.
+                    // Stop reading, then close after queued output drains or
+                    // its existing deadline expires.
+                    client.hasReadEOF = true
+                    client.awaitingRegistration = false
+                    clients[clientID] = client
+                    client.readSource.cancel()
+                }
                 return
             }
 
@@ -4272,6 +4283,10 @@ public final class BridgeServer: @unchecked Sendable {
         if let next = client.output.first {
             client.outputTimer?.schedule(deadline: next.deadline)
         } else {
+            if client.hasReadEOF {
+                removeClient(clientID)
+                return
+            }
             client.writeSource?.cancel()
             client.outputTimer?.cancel()
             client.writeSource = nil
@@ -4321,7 +4336,7 @@ public final class BridgeServer: @unchecked Sendable {
             }
         }
         let clientIDs = clients.values
-            .filter { $0.role == .observer }
+            .filter { $0.role == .observer && !$0.hasReadEOF }
             .map(\.id)
 
         for clientID in clientIDs {
