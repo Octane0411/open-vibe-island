@@ -110,6 +110,7 @@ final class AppModel {
     var isFactoryHookSetupBusy: Bool { hooks.isFactoryHookSetupBusy }
     var isCodebuddyHookSetupBusy: Bool { hooks.isCodebuddyHookSetupBusy }
     var openCodePluginInstalled: Bool { hooks.openCodePluginInstalled }
+    var openCodePluginCurrent: Bool { hooks.openCodePluginStatus?.isCurrent == true }
     var claudeUsageInstalled: Bool { hooks.claudeUsageInstalled }
     var claudeHookStatusTitle: String { hooks.claudeHookStatusTitle }
     var claudeHookStatusSummary: String { hooks.claudeHookStatusSummary }
@@ -134,6 +135,19 @@ final class AppModel {
     var geminiHookStatus: GeminiHookInstallationStatus? { hooks.geminiHookStatus }
     var geminiHookStatusTitle: String { hooks.geminiHookStatusTitle }
     var geminiHookStatusSummary: String { hooks.geminiHookStatusSummary }
+    var hermesHooksInstalled: Bool { hooks.hermesHooksInstalled }
+    var isHermesHookSetupBusy: Bool { hooks.isHermesHookSetupBusy }
+    var hermesHookStatus: HermesHookInstallationStatus? { hooks.hermesHookStatus }
+    var hermesHookStatusTitle: String { hooks.hermesHookStatusTitle }
+    var hermesHookStatusSummary: String { hooks.hermesHookStatusSummary }
+    var antigravityHooksInstalled: Bool { hooks.antigravityHooksInstalled }
+    var antigravityHasManagedDefinition: Bool { hooks.antigravityHasManagedDefinition }
+    var antigravityHookUpdateAvailable: Bool { hooks.antigravityHookUpdateAvailable }
+    var isAntigravityHookSetupBusy: Bool { hooks.isAntigravityHookSetupBusy }
+    var antigravityHookStatus: AntigravityHookInstallationStatus? { hooks.antigravityHookStatus }
+    var antigravityHookStatusTitle: String { hooks.antigravityHookStatusTitle }
+    var antigravityHookStatusSummary: String { hooks.antigravityHookStatusSummary }
+    var antigravityHookConfigURL: URL { hooks.antigravityHookConfigURL }
     var kimiHooksInstalled: Bool { hooks.kimiHooksInstalled }
     var isKimiHookSetupBusy: Bool { hooks.isKimiHookSetupBusy }
     var kimiHookStatus: KimiHookInstallationStatus? { hooks.kimiHookStatus }
@@ -144,6 +158,9 @@ final class AppModel {
     var grokHookStatus: GrokHookInstallationStatus? { hooks.grokHookStatus }
     var grokHookStatusTitle: String { hooks.grokHookStatusTitle }
     var grokHookStatusSummary: String { hooks.grokHookStatusSummary }
+    var zcodeHooksInstalled: Bool { hooks.zcodeHooksInstalled }
+    var isZcodeHookSetupBusy: Bool { hooks.isZcodeHookSetupBusy }
+    var zcodeHookStatus: ZCodeHookInstallationStatus? { hooks.zcodeHookStatus }
     var piExtensionInstalled: Bool { hooks.piExtensionInstalled }
     var ohMyPiExtensionInstalled: Bool { hooks.ohMyPiExtensionInstalled }
     var isPiSetupBusy: Bool { hooks.isPiSetupBusy }
@@ -175,8 +192,11 @@ final class AppModel {
             || hooks.codebuddyHooksInstalled
             || hooks.openCodePluginInstalled
             || hooks.geminiHooksInstalled
+            || hooks.antigravityHooksInstalled
             || hooks.kimiHooksInstalled
             || hooks.grokHooksInstalled
+            || hooks.zcodeHooksInstalled
+            || hooks.hermesHooksInstalled
             || hooks.piExtensionInstalled
             || hooks.ohMyPiExtensionInstalled
     }
@@ -206,12 +226,20 @@ final class AppModel {
     func refreshGeminiHookStatus() { hooks.refreshGeminiHookStatus() }
     func installGeminiHooks() { hooks.installGeminiHooks() }
     func uninstallGeminiHooks() { hooks.uninstallGeminiHooks() }
+    func refreshAntigravityHookStatus() { hooks.refreshAntigravityHookStatus() }
+    func installAntigravityHooks() { hooks.installAntigravityHooks() }
+    func uninstallAntigravityHooks() { hooks.uninstallAntigravityHooks() }
     func refreshKimiHookStatus() { hooks.refreshKimiHookStatus() }
     func installKimiHooks() { hooks.installKimiHooks() }
     func uninstallKimiHooks() { hooks.uninstallKimiHooks() }
     func refreshGrokHookStatus() { hooks.refreshGrokHookStatus() }
     func installGrokHooks() { hooks.installGrokHooks() }
     func uninstallGrokHooks() { hooks.uninstallGrokHooks() }
+    func refreshZcodeHookStatus() { hooks.refreshZcodeHookStatus() }
+    func installZcodeHooks() { hooks.installZcodeHooks() }
+    func uninstallZcodeHooks() { hooks.uninstallZcodeHooks() }
+    func installHermesHooks() { hooks.installHermesHooks() }
+    func uninstallHermesHooks() { hooks.uninstallHermesHooks() }
     func refreshPiExtensionStatuses() { hooks.refreshPiExtensionStatuses() }
     func installPiExtension() { hooks.installPiExtension() }
     func uninstallPiExtension() { hooks.uninstallPiExtension() }
@@ -412,6 +440,11 @@ final class AppModel {
         set { updateAppearancePreferences(for: activeAppearanceProfile) { $0.completedStaleThreshold = newValue } }
     }
 
+    var islandBackgroundStyle: IslandBackgroundStyle {
+        get { appearancePreferences(for: activeAppearanceProfile).background }
+        set { updateAppearancePreferences(for: activeAppearanceProfile) { $0.background = newValue } }
+    }
+
     @ObservationIgnored
     var openSettingsWindow: (() -> Void)?
 
@@ -461,6 +494,7 @@ final class AppModel {
         defaults.set(preferences.sessionGroup.rawValue, forKey: Self.appearanceDefaultsKey(profile, "sessionGroup"))
         defaults.set(preferences.sessionSort.rawValue, forKey: Self.appearanceDefaultsKey(profile, "sessionSort"))
         defaults.set(preferences.completedStaleThreshold.rawValue, forKey: Self.appearanceDefaultsKey(profile, "completedStaleThreshold"))
+        defaults.set(preferences.background.rawValue, forKey: Self.appearanceDefaultsKey(profile, "background"))
     }
 
     // MARK: - Watch Notification
@@ -611,7 +645,11 @@ final class AppModel {
                 rawValue: defaults.string(forKey: appearanceDefaultsKey(profile, "completedStaleThreshold"))
                     ?? defaults.string(forKey: legacyCompletedStaleThresholdDefaultsKey)
                     ?? ""
-            ) ?? .fiveMinutes
+            ) ?? .fiveMinutes,
+            background: IslandBackgroundStyle(
+                rawValue: defaults.string(forKey: appearanceDefaultsKey(profile, "background"))
+                    ?? ""
+            ) ?? .graphite
         )
     }
 
@@ -728,6 +766,7 @@ final class AppModel {
             self?.discovery.scheduleOpenCodeSessionPersistence()
             self?.discovery.scheduleCursorSessionPersistence()
             self?.discovery.schedulePiSessionPersistence()
+            self?.discovery.scheduleAntigravitySessionPersistence()
         }
         monitoring.onCodexAppRunningChanged = { [weak self] isRunning in
             guard let self else { return }
@@ -1461,13 +1500,22 @@ final class AppModel {
     }
 
     func dismissSession(_ sessionID: String) {
+        let wasAntigravity = state.session(id: sessionID)?.tool == .antigravity
         state.dismissSession(id: sessionID)
+        if wasAntigravity {
+            discovery.scheduleAntigravitySessionPersistence()
+        }
         dismissNotificationSurfaceIfPresent(for: sessionID)
         synchronizeSelection()
     }
 
     func answerQuestion(for sessionID: String, answer: QuestionPromptResponse) {
         guard let session = state.session(id: sessionID) else {
+            return
+        }
+        if session.tool == .antigravity {
+            // Antigravity hooks are fire-and-forget and cannot deliver answers back.
+            jumpToSession(session)
             return
         }
 
@@ -1541,7 +1589,13 @@ final class AppModel {
         // or producing a duplicate sessionCompleted that races with the bridge).
         let wasAlreadyCompleted: Bool = {
             guard case let .sessionCompleted(payload) = event else { return false }
-            return state.session(id: payload.sessionID)?.phase == .completed
+            let previous = state.session(id: payload.sessionID)
+            if previous?.tool == .antigravity,
+               let completedAt = payload.antigravityMetadata?.turn?.completedAt,
+               completedAt != previous?.antigravityMetadata?.turn?.completedAt {
+                return false
+            }
+            return previous?.phase == .completed
         }()
 
         // Guard: don't let rollout events downgrade a session from completed
@@ -1569,6 +1623,7 @@ final class AppModel {
         discovery.scheduleOpenCodeSessionPersistence()
         discovery.scheduleCursorSessionPersistence()
         discovery.schedulePiSessionPersistence()
+        discovery.scheduleAntigravitySessionPersistence()
 
         // Push relevant events to the Watch/iPhone via the relay
         if let relay = watchRelay {
@@ -1586,6 +1641,7 @@ final class AppModel {
                 case let .openCodeSessionMetadataUpdated(p): return p.sessionID
                 case let .cursorSessionMetadataUpdated(p): return p.sessionID
                 case let .piSessionMetadataUpdated(p): return p.sessionID
+                case let .hermesSessionMetadataUpdated(p): return p.sessionID
                 case let .sessionHeartbeat(p): return p.sessionID
                 case let .actionableStateResolved(p): return p.sessionID
                 }
@@ -1700,6 +1756,7 @@ final class AppModel {
             // binary and are installed whether or not it was located.
             if self.hooks.shouldAutoInstall(.pi) { self.installPiExtension() }
             if self.hooks.shouldAutoInstall(.ohMyPi) { self.installOhMyPiExtension() }
+            if self.hooks.shouldAutoInstall(.openCode) { self.installOpenCodePlugin() }
 
             // Everything below writes the hooks binary path into agent
             // config, so it only runs once the binary has been located.
@@ -1715,11 +1772,13 @@ final class AppModel {
             if self.hooks.shouldAutoInstall(.qwenCode) { self.installQwenCodeHooks() }
             if self.hooks.shouldAutoInstall(.factory) { self.installFactoryHooks() }
             if self.hooks.shouldAutoInstall(.codebuddy) { self.installCodebuddyHooks() }
-            if self.hooks.shouldAutoInstall(.openCode) { self.installOpenCodePlugin() }
             if self.hooks.shouldAutoInstall(.cursor) { self.installCursorHooks() }
             if self.hooks.shouldAutoInstall(.gemini) { self.installGeminiHooks() }
+            if self.hooks.shouldAutoInstall(.antigravity) { self.installAntigravityHooks() }
             if self.hooks.shouldAutoInstall(.kimi) { self.installKimiHooks() }
             if self.hooks.shouldAutoInstall(.grok) { self.installGrokHooks() }
+            if self.hooks.shouldAutoInstall(.zcode) { self.installZcodeHooks() }
+            if self.hooks.shouldAutoInstall(.hermes) { self.installHermesHooks() }
             if self.hooks.shouldAutoInstall(.claudeUsageBridge) { self.installClaudeUsageBridge() }
 
             // Run health checks after install to detect stale paths, conflicts, etc.
@@ -1879,6 +1938,8 @@ final class AppModel {
                 return "\(state.session(id: payload.sessionID)?.tool.displayName ?? "Pi") is running \(currentTool)."
             }
             return payload.piMetadata.lastAssistantMessage ?? "Pi session metadata updated."
+        case let .hermesSessionMetadataUpdated(payload):
+            return payload.hermesMetadata.lastAssistantMessage ?? "Hermes session metadata updated."
         case let .sessionHeartbeat(payload):
             return "Heartbeat received for session \(payload.sessionID)."
         case let .actionableStateResolved(payload):

@@ -22,6 +22,7 @@
 <p align="center">
   <a href="https://github.com/Octane0411/open-vibe-island/releases">Download</a> ·
   <a href="#quick-start">Quick Start</a> ·
+  <a href="#sponsors">Sponsors</a> ·
   <a href="docs/roadmap.md">Roadmap</a> ·
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -50,9 +51,9 @@ Think of it as an open-source [Vibe Island](https://vibeisland.app/) — **free,
 
 ## Supported Agents & Terminals
 
-**13 agents**: Claude Code, Codex, Cursor, Gemini CLI, Grok Build, Kimi CLI, OpenCode, Pi, Oh My Pi, Qoder, Qwen Code, Factory, CodeBuddy
+**16 agents**: Claude Code, Codex, Cursor, Gemini CLI, Antigravity, Grok Build, Kimi CLI, OpenCode, Pi, Oh My Pi, Qoder, Qwen Code, Factory, CodeBuddy, ZCode, Hermes Agent
 
-**15+ terminals & IDEs**: Terminal.app, Ghostty, iTerm2, WezTerm, Zellij, tmux, cmux, Kaku, VS Code, Cursor, Windsurf, Trae, Zed, JetBrains IDEs (IDEA, WebStorm, PyCharm, GoLand, CLion, RubyMine, PhpStorm, Rider, RustRover)
+**15+ terminals & IDEs**: Terminal.app, Ghostty, iTerm2, WezTerm, Zellij, tmux, cmux, Rex, Kaku, VS Code, Cursor, Windsurf, Trae, Zed, JetBrains IDEs (IDEA, WebStorm, PyCharm, GoLand, CLion, RubyMine, PhpStorm, Rider, RustRover)
 
 <details>
 <summary>Full compatibility table</summary>
@@ -72,10 +73,13 @@ Think of it as an open-source [Vibe Island](https://vibeisland.app/) — **free,
 | **CodeBuddy** | Supported | Claude Code fork — same hook format, config at `~/.codebuddy/settings.json` |
 | **Cursor** | Supported | Hook integration via `~/.cursor/hooks.json`, session tracking, workspace jump-back |
 | **Gemini CLI** | Supported | Hook integration via `~/.gemini/settings.json`, session tracking, fire-and-forget events |
+| **Antigravity** | Supported | Hook integration via `~/.gemini/config/hooks.json` (Desktop App, CLI `agy`, IDE), live tool progress, `ask_question` cards, delayed transcript reply capture, app/terminal jump-back |
 | **Kimi CLI** | Supported | Hook integration via `~/.kimi/config.toml` `[[hooks]]`, session tracking, permission flow (reuses Claude payload) |
 | **Grok Build** | Supported | Hook integration via `~/.grok/hooks/open-island.json`, session tracking, terminal jump-back, fire-and-forget events (no permission round-trip yet; camelCase payload) |
+| **Hermes Agent** | Supported | Hook integration via `hooks:` block in `~/.hermes/config.yaml`, session tracking, turn completion cards, HITL question/approval cards (clarify / pre_approval_request), fire-and-forget |
 | **Pi** | Supported | TypeScript extension at `~/.pi/agent/extensions/open-island.ts`; session, prompt, tool, completion, process-discovery, persistence, and terminal jump tracking |
 | **Oh My Pi (OMP)** | Supported | TypeScript extension at `~/.omp/agent/extensions/open-island.ts`; the same lifecycle coverage adapted to OMP event aliases |
+| **ZCode** | Supported | Hook integration via `~/.zcode/cli/config.json` `hooks.events` (ZCode Desktop). Claude-compatible payload reuses the Claude decode path; lifecycle-only event set (SessionStart, UserPromptSubmit, Stop); app-process liveness like Codex.app |
 
 ### Terminals & IDEs
 
@@ -84,6 +88,7 @@ Think of it as an open-source [Vibe Island](https://vibeisland.app/) — **free,
 | **Terminal.app** | Full | Jump-back with TTY targeting |
 | **Ghostty** | Full | Jump-back with ID matching |
 | **cmux** | Full | Jump-back via Unix socket API |
+| **Rex** | Full | Jump-back via `rex block focus`. Turn on Remote Control (Rex Settings > Rex Server) so jump-back can switch to the correct session |
 | **Kaku** | Full | Jump-back via CLI pane targeting |
 | **WezTerm** | Full | Jump-back via CLI pane targeting |
 | **iTerm2** | Full | Jump-back with session ID / TTY matching |
@@ -171,6 +176,25 @@ See [docs/architecture.md](docs/architecture.md) for the full system design.
 
 </details>
 
+## Sponsors
+
+<!-- SPONSORS:START -->
+<div align="center">
+  <a href="mailto:wdznb1@gmail.com?subject=Open%20Island%20Sponsorship">
+    <img src="docs/images/sponsor-cta.svg" alt="Sponsor Open Island" width="440">
+  </a>
+  <p>
+    Support ongoing open-source development and put your developer tool in front of macOS engineers running <strong>Claude Code, Codex, Cursor</strong>, and 12+ other coding agents daily.
+  </p>
+  <p>
+    <strong>Featured Sponsor</strong> (<code>440px</code> showcase card + intro + link) and <strong>Standard Sponsor</strong> placements are synced across both our English and Chinese READMEs.<br>
+    Interested in sponsoring? Reach out at <a href="mailto:wdznb1@gmail.com?subject=Open%20Island%20Sponsorship">wdznb1@gmail.com</a>.
+  </p>
+</div>
+<!-- SPONSORS:END -->
+
+<sub>Sponsorship placements support open-source maintenance and do not affect Open Island's local-first, telemetry-free product behavior.</sub>
+
 ## Community
 
 Join us on **Discord** for discussion, feedback, and faster issue resolution:
@@ -234,7 +258,7 @@ Repository: Octane0411/open-vibe-island
 
 <a href="https://github.com/Octane0411/open-vibe-island/graphs/contributors">
   <!-- CONTRIBUTORS-IMG:START -->
-  <img src="https://contrib.rocks/image?repo=Octane0411/open-vibe-island&t=1789458094" />
+  <img src="https://contrib.rocks/image?repo=Octane0411/open-vibe-island&t=1796799260" />
   <!-- CONTRIBUTORS-IMG:END -->
 </a>
 
@@ -269,7 +293,7 @@ Developers who already live in the terminal and want a better way to work with c
 - **Codex Desktop App** — Detected via `__CFBundleIdentifier`; hook sessions tagged as `isCodexAppSession` so they follow desktop-app liveness (tied to `NSWorkspace.shared.runningApplications` rather than the CLI subprocess that exits after each turn). In addition to hooks, Open Island launches its own `codex app-server` subprocess and speaks JSON-RPC over stdio to receive live `thread/started`, `turn/started`, `turn/completed`, and `thread/closed` notifications. Clicking a session opens the exact conversation via the `codex://threads/<id>` URL scheme.
 - **Claude Code** — Hook-based integration via `~/.claude/settings.json`. Discovers sessions from `~/.claude/projects/` JSONL transcripts. Persists and restores sessions across app launches. Managed status line bridge with opt-in installation. Reads cached 5-hour and 7-day usage windows.
 - **Claude Code (Desktop App)** — The Claude desktop app runs Claude Code in its "local agent mode" as a TTY-less subprocess that `ps`/`lsof` process discovery cannot see. Detected via `CLAUDE_CODE_ENTRYPOINT=claude-desktop` (with `__CFBundleIdentifier=com.anthropic.claudefordesktop` as a fallback) and tagged with a `Claude.app` jump target so liveness follows the running desktop app (`NSWorkspace.shared.runningApplications`) instead of the missing terminal process. Without this, the hook-managed liveness fallback evicted the session ~6 seconds after it appeared ([#510](https://github.com/Octane0411/open-vibe-island/issues/510)). Clicking a session activates Claude. **Usage caveat:** the 5h/7d usage panel is fed by Claude Code's terminal status line, which Claude Desktop's headless `stream-json` mode never renders — so Desktop sessions do not update it on their own, and Claude does not persist the rate-limit windows to a readable file. Because the limits are account-wide, running an interactive `claude` in a terminal occasionally seeds the cache and the panel then reflects total usage (including what Desktop consumed). Native Desktop usage (without a CLI session) needs a separate data source and is tracked as a follow-up.
-- **OpenCode** — JS plugin integration via `~/.config/opencode/plugins/`. Plugin auto-installed on first launch. Receives session lifecycle, tool use, permission, and question events. Permission approval and question answering flows supported. Process detection via `ps`.
+- **OpenCode** — JS plugin integration via `~/.config/opencode/plugins/`. Plugin auto-installed on first launch. Works with OpenCode 1.x and 2.x. Receives session lifecycle, tool use, permission, and question events. Permission approval and question answering flows supported. Process detection via `ps`.
 - **Qoder** — Claude Code fork. Same hook format and events via `~/.qoder/settings.json`. Use `--source qoder` with the hooks binary.
 - **Qwen Code** — Claude Code fork. Same hook format and events via `~/.qwen/settings.json`. Use `--source qwen` with the hooks binary.
 - **Factory** — Claude Code fork. Same hook format and events via `~/.factory/settings.json`. Use `--source factory` with the hooks binary.
@@ -290,6 +314,20 @@ Developers who already live in the terminal and want a better way to work with c
   swift run OpenIslandSetup installGrok    # write ~/.grok/hooks/open-island.json
   swift run OpenIslandSetup statusGrok     # report whether managed hooks are present
   swift run OpenIslandSetup uninstallGrok  # remove managed open-island.json + manifest
+  ```
+
+- **ZCode** — Hook-based integration via the top-level `hooks` block of `~/.zcode/cli/config.json` (ZCode Desktop, `ZCode.app`). ZCode's hook payloads are Claude Code compatible on stdin (snake_case `hook_event_name`, `session_id`, `cwd`, `Stop` carries `last_assistant_message`), so Open Island reuses the Claude decode path behind a dedicated `--source zcode` entry. The managed v1 install registers the low-noise lifecycle set (`SessionStart`, `UserPromptSubmit`, `Stop`) and sets `hooks.enabled: true`, because ZCode configuration-file hooks are disabled by default; user-authored hook entries in the same file are preserved. ZCode is an Electron app: all sessions share one app process, so liveness follows the running app (same shape as Codex.app) rather than per-session TTY tracking, and jump-back activates ZCode. Usage tracking and permission round-trips are not covered in v1. Manage installation from the Settings window, or via CLI:
+
+  ```sh
+  swift run OpenIslandSetup installZcode    # write managed events into ~/.zcode/cli/config.json
+  swift run OpenIslandSetup statusZcode     # report whether managed hooks are present
+  swift run OpenIslandSetup uninstallZcode  # remove managed entries, preserve user-authored hooks
+- **Hermes Agent** — Hook-based integration via the `hooks:` block in `~/.hermes/config.yaml` (Hermes Agent CLI / gateway). Hermes runs shell hooks as subprocesses (`shlex.split`, `shell=False`) with a JSON payload on stdin. Open Island uses a dedicated `--source hermes` path for decode + lifecycle mapping: session visibility, turn completion cards from `post_llm_call` (`extra.user_message` / `extra.assistant_response`), and human-in-the-loop interception — a `pre_tool_call` on the `clarify` tool surfaces the question card (`.waitingForAnswer`) and `pre_approval_request` surfaces the approval card (`.waitingForApproval`). Managed install appends one entry per supported event and preserves user-authored hooks (with a per-`(event, command)` first-use consent, or `hooks_auto_accept: true`). Non-TTY runs (gateway, cron, CI) cannot show that consent prompt, so freshly installed hooks stay unregistered there until they are allowlisted — approve once from an interactive CLI, or set `hooks_auto_accept: true` (`HERMES_ACCEPT_HOOKS=1` / `--accept-hooks` work too). Fire-and-forget: the hook never writes to stdout. Manage installation from the Settings window, or via CLI:
+
+  ```sh
+  swift run OpenIslandSetup installHermes    # write hooks block into ~/.hermes/config.yaml
+  swift run OpenIslandSetup statusHermes     # report whether managed hooks are present
+  swift run OpenIslandSetup uninstallHermes  # remove managed entries, preserve user-authored hooks
   ```
 
 ### Terminal Support

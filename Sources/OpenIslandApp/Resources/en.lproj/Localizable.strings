@@ -31,6 +31,8 @@
 "settings.general.completionReply" = "Reply from completion card";
 "settings.general.cliHooks" = "CLI Hooks";
 "settings.general.activated" = "Activated";
+"settings.general.updateAvailable" = "Update available";
+"settings.general.update" = "Update";
 "settings.general.install" = "Install";
 "settings.general.uninstall" = "Uninstall";
 "settings.general.uninstallConfirmTitle" = "Uninstall Hooks?";
@@ -65,6 +67,10 @@
 "settings.appearance.centerLabel.agentAction" = "Agent · action";
 "settings.appearance.centerLabel.sessionName" = "Session name";
 "settings.appearance.centerLabel.off" = "Off";
+"settings.appearance.background.title" = "03 · Background";
+"settings.appearance.background.note" = "Pure black blends the island into the MacBook's physical notch.";
+"settings.appearance.background.graphite" = "Graphite";
+"settings.appearance.background.black" = "Pure black";
 "settings.appearance.notchPart.title" = "Notch";
 "settings.appearance.sessionListPart.title" = "Session list";
 "settings.appearance.sessionPreview" = "Preview";
@@ -219,6 +225,7 @@
 "question.otherPlaceholder" = "Type your answer…";
 "question.sendReply" = "Send reply";
 "question.sendAnswer" = "Send answer";
+"question.openInApp" = "Answer in %@";
 
 /* Island Panel - Completion */
 "completion.done" = "Done";

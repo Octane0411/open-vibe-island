@@ -22,6 +22,7 @@
 <p align="center">
   <a href="https://github.com/Octane0411/open-vibe-island/releases">下载</a> ·
   <a href="#快速开始">快速开始</a> ·
+  <a href="#赞助支持">赞助支持</a> ·
   <a href="docs/roadmap.zh-CN.md">路线图</a> ·
   <a href="CONTRIBUTING.zh-CN.md">参与贡献</a>
 </p>
@@ -50,9 +51,9 @@ Open Island 驻留在 Mac 的**刘海区域**（或顶部栏），为你的 AI c
 
 ## 支持的 Agents 和终端
 
-**13 个 Agents**：Claude Code、Codex、Cursor、Gemini CLI、Grok Build、Kimi CLI、OpenCode、Pi、Oh My Pi、Qoder、Qwen Code、Factory、CodeBuddy
+**16 个 Agents**：Claude Code、Codex、Cursor、Gemini CLI、Antigravity、Grok Build、Kimi CLI、OpenCode、Pi、Oh My Pi、Qoder、Qwen Code、Factory、CodeBuddy、ZCode、Hermes Agent
 
-**15+ 终端和 IDE**：Terminal.app、Ghostty、iTerm2、WezTerm、Zellij、tmux、cmux、Kaku、VS Code、Cursor、Windsurf、Trae、Zed、JetBrains 全家桶（IDEA、WebStorm、PyCharm、GoLand、CLion、RubyMine、PhpStorm、Rider、RustRover）
+**15+ 终端和 IDE**：Terminal.app、Ghostty、iTerm2、WezTerm、Zellij、tmux、cmux、Rex、Kaku、VS Code、Cursor、Windsurf、Trae、Zed、JetBrains 全家桶（IDEA、WebStorm、PyCharm、GoLand、CLion、RubyMine、PhpStorm、Rider、RustRover）
 
 <details>
 <summary>完整兼容列表</summary>
@@ -71,10 +72,13 @@ Open Island 驻留在 Mac 的**刘海区域**（或顶部栏），为你的 AI c
 | **CodeBuddy** | 已支持 | Claude Code 分支——相同 hook 格式，配置位于 `~/.codebuddy/settings.json` |
 | **Cursor** | 已支持 | Hook 集成，通过 `~/.cursor/hooks.json` 配置，会话追踪，工作区跳转 |
 | **Gemini CLI** | 已支持 | Hook 集成，通过 `~/.gemini/settings.json` 配置，会话追踪，fire-and-forget 事件 |
+| **Antigravity** | 已支持 | Hook 集成，通过 `~/.gemini/config/hooks.json` 配置（覆盖 Desktop App、CLI `agy`、IDE），实时工具进度、`ask_question` 问题卡片、延迟 transcript 回复提取、应用/终端跳回 |
 | **Kimi CLI** | 已支持 | Hook 集成，通过 `~/.kimi/config.toml` 的 `[[hooks]]` 数组配置，会话追踪，复用 Claude payload 协议 |
 | **Grok Build** | 已支持 | Hook 集成，写入 `~/.grok/hooks/open-island.json`，会话追踪与终端跳回，fire-and-forget 事件（暂无权限拦截；camelCase payload） |
+| **Hermes Agent** | 已支持 | Hook 集成，写入 `~/.hermes/config.yaml` 的 `hooks:` 块，会话追踪、turn 完成卡片、HITL 问题/审批卡片（clarify / pre_approval_request），fire-and-forget |
 | **Pi** | 已支持 | TypeScript 扩展，位于 `~/.pi/agent/extensions/open-island.ts`，会话/提示词/工具/完成事件追踪，进程检测，会话持久化，终端跳转 |
 | **Oh My Pi (OMP)** | 已支持 | TypeScript 扩展，位于 `~/.omp/agent/extensions/open-island.ts`，同等生命周期覆盖，适配 OMP 事件别名 |
+| **ZCode** | 已支持 | Hook 集成，写入 `~/.zcode/cli/config.json` 的 `hooks.events`（ZCode Desktop）。payload 与 Claude Code 兼容，复用 Claude 解码路径；仅注册生命周期事件（SessionStart、UserPromptSubmit、Stop）；进程存活跟随 ZCode.app（同 Codex.app 模式） |
 
 ### 终端和 IDE
 
@@ -83,6 +87,7 @@ Open Island 驻留在 Mac 的**刘海区域**（或顶部栏），为你的 AI c
 | **Terminal.app** | 完整 | Jump-back，TTY 定位 |
 | **Ghostty** | 完整 | Jump-back，ID 匹配 |
 | **cmux** | 完整 | Jump-back，Unix socket API |
+| **Rex** | 完整 | Jump-back，`rex block focus`。需在 Rex 设置 > Rex Server 中开启 Remote Control，jump-back 才能切换到正确的会话 |
 | **Kaku** | 完整 | Jump-back，CLI pane 定位 |
 | **WezTerm** | 完整 | Jump-back，CLI pane 定位 |
 | **iTerm2** | 完整 | Jump-back，session ID / TTY 匹配 |
@@ -170,6 +175,25 @@ Hooks **fail open**——如果 Open Island 没在运行，你的 agents 不受�
 
 </details>
 
+## 赞助支持
+
+<!-- SPONSORS:START -->
+<div align="center">
+  <a href="mailto:wdznb1@gmail.com?subject=Open%20Island%20%E8%B5%9E%E5%8A%A9%E5%90%88%E4%BD%9C">
+    <img src="docs/images/sponsor-cta.svg" alt="赞助 Open Island" width="440">
+  </a>
+  <p>
+    欢迎赞助支持 Open Island 的持续开源维护，触达每天深度使用 <strong>Claude Code、Codex、Cursor</strong> 等 15 款编程 Agent 的 macOS 开发者群体。
+  </p>
+  <p>
+    提供 <strong>Featured Sponsor</strong>（<code>440px</code> 独立展示卡 + 简介 + 链接）与 <strong>Standard Sponsor</strong> 赞助展示位，<strong>中英文双语 README 同步曝光</strong>。<br>
+    商务与赞助合作请联系：<a href="mailto:wdznb1@gmail.com?subject=Open%20Island%20%E8%B5%9E%E5%8A%A9%E5%90%88%E4%BD%9C">wdznb1@gmail.com</a>
+  </p>
+</div>
+<!-- SPONSORS:END -->
+
+<sub>注：赞助展示仅用于支持开源项目维护，不影响 Open Island 纯本地运行、无遥测的产品中立性。</sub>
+
 ## 社区
 
 加入 **Discord** 参与讨论、反馈和更快的问题响应：
@@ -233,7 +257,7 @@ Hooks **fail open**——如果 Open Island 没在运行，你的 agents 不受�
 
 <a href="https://github.com/Octane0411/open-vibe-island/graphs/contributors">
   <!-- CONTRIBUTORS-IMG:START -->
-  <img src="https://contrib.rocks/image?repo=Octane0411/open-vibe-island&t=1789458094" />
+  <img src="https://contrib.rocks/image?repo=Octane0411/open-vibe-island&t=1796799260" />
   <!-- CONTRIBUTORS-IMG:END -->
 </a>
 
@@ -271,7 +295,7 @@ AI coding 正在成为日常开发流程的一部分，但围绕它的控制层�
 - **Codex CLI** — Hook 集成。Codex CLI 受管安装器默认只安装 `SessionStart`、`UserPromptSubmit` 和 `Stop`，以保持终端输出低噪声。Open Island 可以解析手动配置的 `PreToolUse` / `PostToolUse` 等更细粒度 Codex hook 事件，但这些事件不属于默认受管安装范围。Codex 文件编辑可能走内部 apply-patch 路径，因此不应把文件编辑审批描述为稳定的 `PreToolUse` 覆盖能力。从本地 rollout 文件读取 5 小时和 7 天 account usage windows。支持从设置窗口或 CLI 安装/卸载受管 hooks。
 - **Codex 桌面 App** — 通过 `__CFBundleIdentifier` 识别；hook session 标记为 `isCodexAppSession`，生命周期由 `NSWorkspace.shared.runningApplications` 判断（而不是每轮对话后退出的 CLI 子进程）。除 hook 外，Open Island 还会启动自己的 `codex app-server` 子进程，通过 stdio JSON-RPC 接收实时的 `thread/started`、`turn/started`、`turn/completed`、`thread/closed` 通知。点击 session 会通过 `codex://threads/<id>` URL scheme 精确打开对应对话。
 - **Claude Code** — 基于 hook 的集成，通过 `~/.claude/settings.json` 配置。从 `~/.claude/projects/` JSONL transcript 自动发现会话。跨应用启动持久化和恢复会话。受管 status line bridge，opt-in 安装。读取缓存的 5 小时和 7 天 usage windows。
-- **OpenCode** — JS 插件集成，通过 `~/.config/opencode/plugins/`。首次启动自动安装插件。接收会话生命周期、工具使用、权限和问答事件。支持权限审批和问答交互。通过 `ps` 进行进程检测。
+- **OpenCode** — JS 插件集成，通过 `~/.config/opencode/plugins/`。首次启动自动安装插件。支持 OpenCode 1.x 与 2.x。接收会话生命周期、工具使用、权限和问答事件。支持权限审批和问答交互。通过 `ps` 进行进程检测。
 - **Qoder** — Claude Code 分支。相同 hook 格式和事件，配置位于 `~/.qoder/settings.json`。使用 `--source qoder` 调用 hooks binary。
 - **Qwen Code** — Claude Code 分支。相同 hook 格式和事件，配置位于 `~/.qwen/settings.json`。使用 `--source qwen` 调用 hooks binary。
 - **Factory** — Claude Code 分支。相同 hook 格式和事件，配置位于 `~/.factory/settings.json`。使用 `--source factory` 调用 hooks binary。
@@ -292,6 +316,20 @@ AI coding 正在成为日常开发流程的一部分，但围绕它的控制层�
   swift run OpenIslandSetup installGrok    # 写入 ~/.grok/hooks/open-island.json
   swift run OpenIslandSetup statusGrok     # 查看受管 hooks 是否已安装
   swift run OpenIslandSetup uninstallGrok  # 移除 open-island.json 与 manifest
+  ```
+
+- **ZCode** — 基于 hook 的集成，写入 `~/.zcode/cli/config.json` 顶层的 `hooks` 块（ZCode Desktop，`ZCode.app`）。ZCode 的 hook payload 与 Claude Code 兼容（snake_case 的 `hook_event_name`、`session_id`、`cwd`，`Stop` 事件附带 `last_assistant_message`），因此 Open Island 通过独立的 `--source zcode` 入口复用 Claude 解码路径。受管的 v1 安装只注册低噪声的生命周期事件集合（`SessionStart`、`UserPromptSubmit`、`Stop`），并设置 `hooks.enabled: true`（ZCode 的配置文件 hooks 默认关闭）；同一文件中用户自建的 hook 条目会被保留。ZCode 是 Electron 应用：所有会话共享同一个应用进程，存活判定跟随运行中的应用（同 Codex.app 模式）而非逐会话 TTY 追踪，跳回时激活 ZCode。v1 暂不覆盖用量追踪与权限拦截。可在设置窗口安装，或通过 CLI：
+
+  ```sh
+  swift run OpenIslandSetup installZcode    # 将受管事件写入 ~/.zcode/cli/config.json
+  swift run OpenIslandSetup statusZcode     # 查看受管 hooks 是否已安装
+  swift run OpenIslandSetup uninstallZcode  # 移除受管条目，保留用户自定义 hooks
+- **Hermes Agent** — 基于 hook 的集成，写入 `~/.hermes/config.yaml` 的 `hooks:` 块（Hermes Agent CLI / gateway）。Hermes 以子进程方式运行 shell hooks（`shlex.split` + `shell=False`），JSON payload 通过 stdin 传入。Open Island 通过独立的 `--source hermes` 路径完成解码与会话生命周期映射：会话可见性、`post_llm_call` 驱动的 turn 完成卡片（`extra.user_message` / `extra.assistant_response`），以及 human-in-the-loop 拦截 —— `clarify` 工具的 `pre_tool_call` 弹出问题卡片（`.waitingForAnswer`），`pre_approval_request` 弹出审批卡片（`.waitingForApproval`）。受管安装为每个支持事件追加一条记录，并原样保留用户自建 hooks（首个 `(event, command)` 组合需要一次授权确认，或设置 `hooks_auto_accept: true`）。无 TTY 的运行（gateway、cron、CI）无法弹出该授权提示，因此新装 hooks 在这些场景下会保持未注册状态，需要先用交互式 CLI 授权一次，或设置 `hooks_auto_accept: true`（`HERMES_ACCEPT_HOOKS=1` / `--accept-hooks` 同样生效）。Fire-and-forget：hook 不向 stdout 写任何内容。可在设置窗口安装，或通过 CLI：
+
+  ```sh
+  swift run OpenIslandSetup installHermes    # 写入 ~/.hermes/config.yaml 的 hooks 块
+  swift run OpenIslandSetup statusHermes     # 查看受管 hooks 是否已安装
+  swift run OpenIslandSetup uninstallHermes  # 移除受管条目，保留用户自建 hooks
   ```
 
 ### 终端支持

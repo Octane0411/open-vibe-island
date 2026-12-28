@@ -56,7 +56,8 @@ public struct SessionState: Equatable, Sendable {
     public mutating func apply(_ event: AgentEvent) {
         switch event {
         case let .sessionStarted(payload):
-            let preservedFirstSeenAt = sessionsByID[payload.sessionID]?.firstSeenAt
+            let previous = sessionsByID[payload.sessionID]
+            let previousAntigravity = previous?.antigravityMetadata
             var session = AgentSession(
                 id: payload.sessionID,
                 title: payload.title,
@@ -66,14 +67,16 @@ public struct SessionState: Equatable, Sendable {
                 phase: payload.initialPhase,
                 summary: payload.summary,
                 updatedAt: payload.timestamp,
-                firstSeenAt: preservedFirstSeenAt,
+                firstSeenAt: previous?.firstSeenAt,
                 jumpTarget: payload.jumpTarget,
                 codexMetadata: payload.codexMetadata?.isEmpty == true ? nil : payload.codexMetadata,
                 claudeMetadata: payload.claudeMetadata?.isEmpty == true ? nil : payload.claudeMetadata,
                 geminiMetadata: payload.geminiMetadata?.isEmpty == true ? nil : payload.geminiMetadata,
                 openCodeMetadata: payload.openCodeMetadata?.isEmpty == true ? nil : payload.openCodeMetadata,
                 cursorMetadata: payload.cursorMetadata?.isEmpty == true ? nil : payload.cursorMetadata,
-                piMetadata: payload.piMetadata?.isEmpty == true ? nil : payload.piMetadata
+                piMetadata: payload.piMetadata?.isEmpty == true ? nil : payload.piMetadata,
+                hermesMetadata: payload.hermesMetadata?.isEmpty == true ? nil : payload.hermesMetadata,
+                antigravityMetadata: payload.antigravityMetadata?.preserving(previousAntigravity) ?? previousAntigravity
             )
             session.isRemote = payload.isRemote
             session.isHookManaged = payload.origin == .live
@@ -114,6 +117,9 @@ public struct SessionState: Equatable, Sendable {
                 }
             }
 
+            if let metadata = payload.antigravityMetadata {
+                session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
+            }
             session.updatedAt = payload.timestamp
             upsert(session)
 
@@ -154,6 +160,9 @@ public struct SessionState: Equatable, Sendable {
             if payload.isSessionEnd == true {
                 session.isSessionEnded = true
             }
+            if let metadata = payload.antigravityMetadata {
+                session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
+            }
             upsert(session)
 
         case let .jumpTargetUpdated(payload):
@@ -190,6 +199,18 @@ public struct SessionState: Equatable, Sendable {
             }
 
             session.geminiMetadata = payload.geminiMetadata.isEmpty ? nil : payload.geminiMetadata
+            session.updatedAt = payload.timestamp
+            upsert(session)
+
+        case let .hermesSessionMetadataUpdated(payload):
+            guard var session = sessionsByID[payload.sessionID] else {
+                return
+            }
+
+            session.hermesMetadata = payload.hermesMetadata.isEmpty ? nil : payload.hermesMetadata
+            if let jumpTarget = payload.jumpTarget {
+                session.jumpTarget = jumpTarget
+            }
             session.updatedAt = payload.timestamp
             upsert(session)
 
@@ -274,7 +295,7 @@ public struct SessionState: Equatable, Sendable {
         if resolution.isApproved {
             session.phase = .running
             switch session.tool {
-            case .claudeCode, .geminiCLI, .qoder, .qwenCode, .factory, .codebuddy, .kimiCLI:
+            case .claudeCode, .geminiCLI, .qoder, .qwenCode, .factory, .codebuddy, .kimiCLI, .zcode:
                 session.summary = "Permission approved. \(session.tool.displayName) continued the tool."
             case .openCode:
                 session.summary = "Permission approved. OpenCode continued the tool."
@@ -284,7 +305,7 @@ public struct SessionState: Equatable, Sendable {
         } else {
             session.phase = .completed
             switch session.tool {
-            case .claudeCode, .geminiCLI, .qoder, .qwenCode, .factory, .codebuddy, .kimiCLI:
+            case .claudeCode, .geminiCLI, .qoder, .qwenCode, .factory, .codebuddy, .kimiCLI, .zcode:
                 session.summary = "Permission denied in Open Island."
             case .openCode:
                 session.summary = "Permission denied in Open Island."
@@ -428,6 +449,24 @@ public struct SessionState: Equatable, Sendable {
             // cleaned up.
             if session.isHookManaged {
                 if session.isSessionEnded {
+                    continue
+                }
+
+                if session.tool == .antigravity {
+                    let wasAlive = session.isProcessAlive
+                    if aliveSessionIDs.contains(id) {
+                        session.processNotSeenCount = 0
+                        session.isProcessAlive = true
+                    } else {
+                        session.processNotSeenCount = min(2, session.processNotSeenCount + 1)
+                        if session.processNotSeenCount == 2 {
+                            session.markAntigravityDisconnected()
+                        }
+                    }
+                    if session.isProcessAlive != wasAlive {
+                        changed.insert(id)
+                    }
+                    upsert(session)
                     continue
                 }
 

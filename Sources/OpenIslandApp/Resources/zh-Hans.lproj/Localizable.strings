@@ -31,6 +31,8 @@
 "settings.general.completionReply" = "在完成卡片中回复";
 "settings.general.cliHooks" = "CLI Hooks";
 "settings.general.activated" = "已激活";
+"settings.general.updateAvailable" = "有可用更新";
+"settings.general.update" = "更新";
 "settings.general.install" = "安装";
 "settings.general.uninstall" = "卸载";
 "settings.general.uninstallConfirmTitle" = "确认卸载 Hooks？";
@@ -65,6 +67,10 @@
 "settings.appearance.centerLabel.agentAction" = "代理 · 动作";
 "settings.appearance.centerLabel.sessionName" = "会话名";
 "settings.appearance.centerLabel.off" = "关闭";
+"settings.appearance.background.title" = "03 · 背景";
+"settings.appearance.background.note" = "纯黑让 Island 与 MacBook 的物理刘海融为一体。";
+"settings.appearance.background.graphite" = "石墨";
+"settings.appearance.background.black" = "纯黑";
 "settings.appearance.notchPart.title" = "刘海";
 "settings.appearance.sessionListPart.title" = "会话列表";
 "settings.appearance.sessionPreview" = "预览";
@@ -219,6 +225,7 @@
 "question.otherPlaceholder" = "输入你的回答…";
 "question.sendReply" = "发送回复";
 "question.sendAnswer" = "提交答案";
+"question.openInApp" = "前往 %@ 回答";
 
 /* Island Panel - Completion */
 "completion.done" = "完成";

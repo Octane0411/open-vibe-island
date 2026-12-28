@@ -1,6 +1,6 @@
 # Hook System
 
-OpenIsland receives lifecycle events from managed hook CLIs and runtime extensions. Codex, Claude-family agents, Gemini CLI, Grok Build, and Kimi CLI invoke `OpenIslandHooks`; Pi and Oh My Pi load a TypeScript extension. Both paths forward typed payloads to the app over its Unix socket. Hook sources that support blocking can receive directives on stdout; Pi-family extensions are fire-and-forget.
+OpenIsland receives lifecycle events from managed hook CLIs and runtime extensions. Codex, Claude-family agents, Gemini CLI, Antigravity, Grok Build, Kimi CLI, and ZCode invoke `OpenIslandHooks`; Pi and Oh My Pi load a TypeScript extension. Both paths forward typed payloads to the app over its Unix socket. Hook sources that support blocking can receive directives on stdout; Pi-family extensions are fire-and-forget.
 
 ## Architecture
 
@@ -59,6 +59,31 @@ After hooks are installed or changed, Codex may require a manual trust review be
 The `CodexHookPayload` model and `BridgeServer` can parse richer events (`PreToolUse`, `PostToolUse`) when they are present in the hook payload, and will surface them in the UI if received. However, these per-tool lifecycle events are **not** installed by the managed installer and must be configured manually if desired.
 
 > **Note on file-edit coverage**: Codex file edits may use internal apply-patch paths that do not emit `PreToolUse` events. File-edit approval should not be treated as guaranteed `PreToolUse` coverage; the current reliable coverage is command/shell-level events, depending on Codex hook configuration.
+
+### Desktop identity and prompt handling
+
+Codex Desktop and Codex CLI are identified separately. Desktop hooks can use
+`CODEX_INTERNAL_ORIGINATOR_OVERRIDE` when the host strips `__CFBundleIdentifier`.
+Rollout discovery recognizes the explicit desktop originators `Codex Desktop`
+and `codex_work_desktop`; `source: "vscode"` alone is not sufficient. A re-scan
+can repair an already tracked `Unknown` target and attach its thread ID for
+`codex://threads/<id>` jump-back without converting terminal CLI sessions.
+Rediscovery preserves pending approval/question controls and the monitor's
+liveness decision; unchanged expired threads must not be revived by a re-scan.
+
+The desktop app is resolved by bundle ID `com.openai.codex`, regardless of its
+display name. Its bundled CLI can be at
+`Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex` or the older
+`Contents/Resources/codex` path. App-server thread lists accept current `data`
+and legacy `threads` response keys; loaded-thread ID pages are resolved with
+`thread/read` without loading turn history. A separately launched app-server
+need not share the desktop's loaded threads, so rollout discovery remains
+necessary.
+
+Titles and prompt previews filter desktop page/browser context, unwrap user
+answers to clarification questions, and retain the request after attachment
+headers. This applies to hook ingress, rollout reads, and restored metadata,
+so upgrading also repairs cached context-only prompts.
 
 ### Common payload fields
 
@@ -305,6 +330,55 @@ Setting `interrupt: true` terminates the current agent turn immediately.
 
 ---
 
+## Antigravity Hooks (`--source antigravity`)
+
+**Payload type**: `AntigravityHookPayload`
+**Sources**: [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift), [`Sources/OpenIslandCore/AntigravityHookInstallationManager.swift`](../Sources/OpenIslandCore/AntigravityHookInstallationManager.swift), [`Sources/OpenIslandCore/AntigravityReplyReader.swift`](../Sources/OpenIslandCore/AntigravityReplyReader.swift)
+
+Google Antigravity loads global named hook definitions from `~/.gemini/config/hooks.json` across all three runtime surfaces — **Antigravity Desktop App** (`~/.gemini/antigravity`), **Antigravity CLI (`agy`)** (`~/.gemini/antigravity-cli`), and **Antigravity IDE** (`~/.gemini/antigravity-ide`). Open Island manages a single top-level key named `"open-island-antigravity"`, backs up `hooks.json` before modifying it, preserves all other user hook definitions, and refuses to rewrite HuJSON files that contain comments or trailing commas.
+
+### Events (managed install)
+
+| Event | Matcher | Stdout pass-through | Current OpenIsland behavior |
+|---|---|---|---|
+| `SessionStart` | — (flat) | `{}` | Creates or re-opens the Antigravity session with workspace, surface, and jump target |
+| `PreInvocation` | — (flat) | `{}` | Marks the turn running, records the latest prompt (unwrapping `<USER_REQUEST>` if present), model name, and `initialNumSteps` for reply correlation |
+| `PreToolUse` | `*` (grouped) | `{"decision":"allow"}` | Shows the active tool name and concise input preview; for `ask_question`, surfaces a non-blocking `.waitingForAnswer` question card. `"allow"` delegates to Antigravity's own permission policy (it does not auto-approve) |
+| `PostToolUse` | `*` (grouped) | `{}` | Clears the active tool badge and transitions `.waitingForAnswer` back to `.running` |
+| `Stop` | — (flat) | `{"decision":"allow"}` | Keeps the session running when `fullyIdle` is `false`; marks the turn completed when `fullyIdle` is `true` (setting `isInterrupt` for `USER_CANCELED`) and reads the final `PLANNER_RESPONSE` from the tail of the verified local transcript |
+
+`PostInvocation` is not installed by default to avoid spawning an extra synchronous subprocess on every model step, though the payload decoder accepts it if configured manually.
+
+### Surface detection & jump-back
+
+Open Island identifies the surface from `transcriptPath` / `artifactDirectoryPath` (falling back to `ANTIGRAVITY_APP_DATA_DIR`, bundle identifier `com.google.antigravity` / `com.google.antigravity.ide`, or terminal environment variables):
+
+- **Desktop (`Antigravity.app`)**: Skips AppleScript terminal probing for minimal latency; clicking a session activates `com.google.antigravity`.
+- **CLI (`agy`)**: Enriches terminal app, TTY, session ID, title, and `tmux` target so clicking returns to the originating terminal/pane.
+- **IDE**: Resolves the host app from process ancestry (falling back to `Antigravity IDE`).
+
+### Transcript reply capture & restart recovery
+
+Antigravity `Stop` payloads do not carry the assistant message inline and may flush the final `PLANNER_RESPONSE` shortly after the hook fires. For non-error completions, `BridgeServer` correlates the `Stop` against the active turn (`executionNum` and observed prompt) and reads up to 256 KiB from the tail of `transcript.jsonl` / `transcript_full.jsonl` inside the surface's verified `<dataDir>/brain/<conversationId>/` directory (rejecting symlinks and traversal). If the reply is not on disk yet, it retries asynchronously with bounded backoff. Internal thinking and tool output are excluded.
+
+Recent sessions are persisted in `antigravity-session-registry.json` for 24-hour restart recovery. Unreadable registries are preserved on disk and reported rather than overwritten.
+
+### Fail-open stdout contract
+
+`OpenIslandHooks --source antigravity --event <Event>` always emits a valid pass-through JSON object on stdout — including when Open Island is not running, the local socket times out (1.5 s client cap inside a 5 s hook timeout), decoding fails, or `OPEN_ISLAND_SKIP_HOOKS=1` is set — so Antigravity continues normally without reporting a hook error.
+
+### Install / uninstall
+
+```bash
+swift run OpenIslandSetup installAntigravity
+swift run OpenIslandSetup statusAntigravity
+swift run OpenIslandSetup uninstallAntigravity
+```
+
+Or use **Settings → Setup → Antigravity** in the app.
+
+---
+
 ## Pi and Oh My Pi Extensions
 
 **Payload type**: `PiHookPayload`
@@ -348,7 +422,9 @@ Jump-back metadata (terminal app, terminal session ID, TTY) is read from the age
 | Claude Code | `PermissionRequest` | **24 hours** (awaits human approval) |
 | Claude Code | All other events | **45 seconds** |
 | Gemini CLI | All events | Bridge default |
+| Antigravity | All managed events | **5 seconds** (bridge send capped at 1.5 s, always emits pass-through JSON) |
 | Grok Build | All managed events | **45 seconds** |
+| ZCode | All managed events | **45 seconds** (shared Claude-format path) |
 | Pi / Oh My Pi | Heartbeat liveness | **45 seconds** |
 
 ---
@@ -410,6 +486,94 @@ Or use **Settings → Setup → Grok Build** in the app.
 
 ---
 
+## ZCode Hooks (`--source zcode`)
+
+**Payload type**: `ClaudeHookPayload` (shared with Claude Code)
+**Source**: [`Sources/OpenIslandCore/ZCodeHookInstaller.swift`](../Sources/OpenIslandCore/ZCodeHookInstaller.swift)
+
+ZCode (ZCode Desktop, `ZCode.app`) reads configuration-file hooks from the top-level `hooks` block of `~/.zcode/cli/config.json`, shaped as `{ enabled?, events: { <Event>: [group] } }`. Configuration-file hooks are **disabled by default**; the managed installer sets `hooks.enabled: true` alongside its event registrations.
+
+ZCode's hook payloads are Claude Code compatible on stdin (snake_case `hook_event_name`, `session_id`, `cwd`, tool events carry `tool_name` / `tool_input`, `Stop` carries `last_assistant_message`), so the runtime reuses the Claude decode path with a dedicated `--source zcode` value.
+
+### Events (managed install)
+
+The managed v1 install is intentionally low-noise — the Codex lifecycle set minus `PermissionRequest`:
+
+| Event | Matcher | Current OpenIsland behavior |
+|---|---|---|
+| `SessionStart` | — | Creates / re-opens the ZCode session, title, and jump target |
+| `UserPromptSubmit` | — | Updates the session prompt / activity |
+| `Stop` | — | Settles the turn; `last_assistant_message` feeds the completion card |
+
+ZCode additionally supports blocking events (`PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`). They are parseable through the shared Claude path but **not registered by the managed install**; approval round-trips can be enabled once designed for this surface.
+
+### Lifecycle / liveness notes
+
+- ZCode is an Electron desktop app: all sessions share one `ZCode.app` process. Process discovery matches the app process (and its embedded engine at `…/ZCode.app/Contents/Resources/glm/zcode.cjs`) and reports a single snapshot; per-session liveness is hook-driven.
+- While any zcode process is alive, Open Island keeps tracked ZCode sessions in the process-alive set (same conservative fallback as Kimi).
+- `transcript_path` in ZCode payloads points at a hook-runtime temporary file that is deleted after the hook completes; Open Island does not depend on it.
+## Hermes Agent Hooks (`--source hermes`)
+
+**Payload type**: `HermesHookPayload`
+**Source**: [`Sources/OpenIslandCore/HermesHooks.swift`](../Sources/OpenIslandCore/HermesHooks.swift)
+
+Hermes Agent discovers shell hooks from the `hooks:` block in `~/.hermes/config.yaml` and runs each entry via `shlex.split` with `shell=False`, piping a JSON payload to stdin. Open Island appends one entry per managed event; user-authored hooks (for example a `post_tool_call` regression script) are preserved verbatim.
+
+### Events (managed install)
+
+| Event | Current OpenIsland behavior |
+|---|---|
+| `on_session_start` | Creates or re-opens the Hermes session with model/platform metadata |
+| `post_llm_call` | Turn completion: marks the session completed and emits a completion card with the last user message and assistant response |
+| `subagent_stop` | Marks the turn completed (subagent role shown in the summary when `child_role` is present) |
+| `on_session_end` | Marks the hook-managed session ended (`isSessionEnd`) |
+| `pre_tool_call` | Activity update; when `tool_name == "clarify"`, surfaces the question card and sets phase `.waitingForAnswer` (HITL) |
+| `pre_approval_request` | Surfaces the approval card and sets phase `.waitingForApproval` (HITL) |
+
+### Common payload fields
+
+| JSON key | Swift property | Description |
+|---|---|---|
+| `hook_event_name` | `hookEventName` | Event type (snake_case) |
+| `session_id` | `sessionID` | Session identifier |
+| `cwd` | `cwd` | Working directory |
+| `tool_name` | `toolName` | Tool name (`pre_tool_call`; on `pre_approval_request` it is only a fallback for the approval summary when `extra.command` is absent) |
+| `tool_input` | `toolInput` | Tool arguments object (`pre_tool_call` only; `null` otherwise) |
+| `extra` | `extra` | Event-specific kwargs (`user_message`, `assistant_response`, `model`, `platform`, `child_role`, `duration_ms`, `command`, `description`, `tool_call_id`, …) |
+
+`post_llm_call` completion cards read `extra.user_message` / `extra.assistant_response`; unknown `extra` keys are retained and ignored.
+
+### Wire format notes
+
+- Hermes runs hooks with `shlex.split` + `shell=False`, so the managed command is quoted in two layers: the binary path takes a shell single quote (`'…/OpenIslandHooks'`), and the whole entry is wrapped in a YAML single-quoted scalar — `command: '''…/OpenIslandHooks'' --source hermes'`. After YAML decoding, `shlex.split` yields the binary as `argv[0]` and `--source hermes` as separate arguments; paths containing spaces or apostrophes survive both layers.
+- Hooks are fire-and-forget: the CLI never writes to stdout (any stdout would be parsed as a directive response). Hook failures log to stderr and fail open.
+- Because every managed event fires on both CLI and gateway sessions, the bridge timeout is the standard 45 s; there is no blocking/interactive path.
+
+### HITL (human-in-the-loop)
+
+- `pre_tool_call` with `tool_name: "clarify"` decodes `tool_input.questions` (`question`, `header`, `options[].label/description`, `multi_select`) into the standard question card. The notch shows the question and the session phase becomes `.waitingForAnswer`.
+- `pre_approval_request` carries its payload in `extra`: `command` (the command awaiting approval; `tool_name` is only a fallback for the summary when `command` is absent), `description` (card title), and `tool_call_id`. It does not use `tool_input`. The session phase becomes `.waitingForApproval`.
+
+### Install / uninstall
+
+```bash
+swift run OpenIslandSetup installZcode
+swift run OpenIslandSetup statusZcode
+swift run OpenIslandSetup uninstallZcode
+```
+
+Or use **Settings → Setup → ZCode** in the app. Uninstall removes managed event entries (and `hooks.enabled` when nothing else remains) while preserving user-authored hook groups in the same file.
+swift run OpenIslandSetup installHermes    # write hooks block into ~/.hermes/config.yaml
+swift run OpenIslandSetup statusHermes     # report whether managed hooks are present
+swift run OpenIslandSetup uninstallHermes  # remove managed entries, preserve user-authored hooks
+```
+
+Or use **Settings → Setup → Hermes** in the app.
+
+> After install, Hermes asks for first-use consent per `(event, command)` pair; approve once (or set `hooks_auto_accept: true`, which Open Island does not change). The status hint in the notch disappears once the managed hooks block is detected in `~/.hermes/config.yaml`.
+
+---
+
 ## Terminal Auto-detection
 
 The hook process infers the terminal type from environment variables at runtime:
@@ -422,8 +586,9 @@ The hook process infers the terminal type from environment variables at runtime:
 | `WARP_IS_LOCAL_SHELL_SESSION` | `Warp` |
 | `TERM_PROGRAM=Apple_Terminal` | `Terminal` |
 | `TERM_PROGRAM=WezTerm` | `WezTerm` |
+| `TERM_PROGRAM=rex` | `Rex` |
 
-For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript query to obtain the session ID, TTY, and window title — used to power the "jump back to terminal" feature. The `cmux` terminal uses `CMUX_SURFACE_ID` instead of AppleScript.
+For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript query to obtain the session ID, TTY, and window title — used to power the "jump back to terminal" feature. The `cmux` terminal uses `CMUX_SURFACE_ID` instead of AppleScript. The `Rex` terminal uses `REX_BLOCK` instead of AppleScript.
 
 ---
 
@@ -435,6 +600,10 @@ For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript qu
 | [`Sources/OpenIslandCore/CodexHooks.swift`](../Sources/OpenIslandCore/CodexHooks.swift) | Codex payload model, output encoder, terminal detection |
 | [`Sources/OpenIslandCore/ClaudeHooks.swift`](../Sources/OpenIslandCore/ClaudeHooks.swift) | Claude Code payload model, directive types, output encoder |
 | [`Sources/OpenIslandCore/GeminiHooks.swift`](../Sources/OpenIslandCore/GeminiHooks.swift) | Gemini CLI payload model, terminal detection, metadata helpers |
+| [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift) | Antigravity payload model (Desktop / CLI / IDE), surface detection, `ask_question` HITL card |
+| [`Sources/OpenIslandCore/AntigravityHookInstallationManager.swift`](../Sources/OpenIslandCore/AntigravityHookInstallationManager.swift) | Manages `"open-island-antigravity"` inside `~/.gemini/config/hooks.json` |
+| [`Sources/OpenIslandCore/AntigravityReplyReader.swift`](../Sources/OpenIslandCore/AntigravityReplyReader.swift) | Bounded, symlink-safe tail reader and turn correlator for Antigravity transcripts |
+| [`Sources/OpenIslandCore/AntigravitySessionRegistry.swift`](../Sources/OpenIslandCore/AntigravitySessionRegistry.swift) | Persists recent Antigravity sessions for 24-hour restart recovery |
 | [`Sources/OpenIslandCore/GrokHooks.swift`](../Sources/OpenIslandCore/GrokHooks.swift) | Grok Build payload model, terminal detection, lifecycle summaries |
 | [`Sources/OpenIslandCore/GrokHookInstaller.swift`](../Sources/OpenIslandCore/GrokHookInstaller.swift) | Writes `~/.grok/hooks/open-island.json` |
 | [`Sources/OpenIslandCore/PiHooks.swift`](../Sources/OpenIslandCore/PiHooks.swift) | Pi/OMP payload model and session metadata helpers |

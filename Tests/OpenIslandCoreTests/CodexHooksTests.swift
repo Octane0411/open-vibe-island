@@ -4,6 +4,17 @@ import Testing
 
 struct CodexHooksTests {
     @Test
+    func desktopHookContextDoesNotBecomePromptMetadata() {
+        let context = #"<external_codex_apps_open_page>{"page_id":null}</external_codex_apps_open_page>"#
+        var payload = CodexHookPayload(cwd: "/tmp/project", hookEventName: .userPromptSubmit, model: "test", permissionMode: .default, sessionID: "desktop-session", transcriptPath: nil, prompt: context)
+        #expect(payload.defaultCodexMetadata.initialUserPrompt == nil)
+        #expect(payload.promptPreview == nil)
+        payload.prompt = context + "\nPlease fix jumping"
+        #expect(payload.defaultCodexMetadata.lastUserPrompt == "Please fix jumping")
+        #expect(payload.promptPreview == "Please fix jumping")
+    }
+
+    @Test
     func codexDefaultJumpTargetForwardsWarpPaneUUID() {
         var payload = CodexHookPayload(
             cwd: "/tmp/demo",
@@ -67,6 +78,35 @@ struct CodexHooksTests {
     }
 
     @Test
+    func codexWithRuntimeContextDetectsRexAndStoresBlockID() {
+        var locatorCalls = 0
+        let payload = CodexHookPayload(
+            cwd: "/Users/u/demo",
+            hookEventName: .sessionStart,
+            model: "gpt-4o",
+            permissionMode: .default,
+            sessionID: "s1",
+            transcriptPath: nil
+        ).withRuntimeContext(
+            environment: [
+                "TERM_PROGRAM": "rex",
+                "REX_SESSION": "session:01a1e158-7fc0-743a-af36-66c1a3bda58b",
+                "REX_BLOCK": "block:01a1e158-7fc0-7693-898e-27ee55d39d9a",
+            ],
+            currentTTYProvider: { nil },
+            terminalLocatorProvider: { _ in
+                locatorCalls += 1
+                return (sessionID: "SHOULD-NOT-BE-USED", tty: nil, title: nil)
+            },
+            warpPaneResolver: { _ in nil }
+        )
+
+        #expect(payload.terminalApp == "Rex")
+        #expect(payload.terminalSessionID == "block:01a1e158-7fc0-7693-898e-27ee55d39d9a")
+        #expect(locatorCalls == 0)
+    }
+
+    @Test
     func codexWithRuntimeContextDetectsCodexDesktopApp() {
         let payload = CodexHookPayload(
             cwd: "/Users/u/project",
@@ -84,6 +124,45 @@ struct CodexHooksTests {
 
         #expect(payload.terminalApp == "Codex.app")
         #expect(payload.warpPaneUUID == nil)
+    }
+
+    @Test(arguments: ["Codex", "Codex Desktop", "codex_work_desktop"])
+    func codexWithRuntimeContextDetectsSanitizedCodexDesktopHost(originator: String) {
+        let payload = CodexHookPayload(
+            cwd: "/Users/u/project",
+            hookEventName: .sessionStart,
+            model: "gpt-5",
+            permissionMode: .default,
+            sessionID: "s1",
+            transcriptPath: nil
+        ).withRuntimeContext(
+            environment: ["CODEX_INTERNAL_ORIGINATOR_OVERRIDE": originator],
+            currentTTYProvider: { nil },
+            terminalLocatorProvider: { _ in (sessionID: nil, tty: nil, title: nil) },
+            warpPaneResolver: { _ in nil }
+        )
+
+        #expect(payload.terminalApp == "Codex.app")
+        #expect(payload.defaultJumpTarget.codexThreadID == "s1")
+    }
+
+    @Test
+    func codexWithRuntimeContextDoesNotTreatUnknownOriginatorAsDesktop() {
+        let payload = CodexHookPayload(
+            cwd: "/Users/u/project",
+            hookEventName: .sessionStart,
+            model: "gpt-5",
+            permissionMode: .default,
+            sessionID: "s1",
+            transcriptPath: nil
+        ).withRuntimeContext(
+            environment: ["CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "third-party"],
+            currentTTYProvider: { nil },
+            terminalLocatorProvider: { _ in (sessionID: nil, tty: nil, title: nil) },
+            warpPaneResolver: { _ in nil }
+        )
+
+        #expect(payload.terminalApp == nil)
     }
 
     @Test

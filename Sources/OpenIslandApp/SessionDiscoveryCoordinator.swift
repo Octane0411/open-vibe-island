@@ -18,6 +18,7 @@ final class SessionDiscoveryCoordinator {
         var cursorRecordsNeedPrune: Bool
         var piRecords: [PiTrackedSessionRecord]
         var piRecordsNeedPrune: Bool
+        var antigravitySessions: Result<[AgentSession], any Error>
         var discoveredCodexRecords: [CodexTrackedSessionRecord]
         var discoveredClaudeSessions: [AgentSession]
         var hooksBinaryURL: URL?
@@ -57,6 +58,9 @@ final class SessionDiscoveryCoordinator {
     private let piSessionRegistry = PiSessionRegistry()
 
     @ObservationIgnored
+    private let antigravitySessionRegistry: AntigravitySessionRegistry
+
+    @ObservationIgnored
     let codexRolloutWatcher = CodexRolloutWatcher()
 
     @ObservationIgnored
@@ -79,6 +83,16 @@ final class SessionDiscoveryCoordinator {
 
     @ObservationIgnored
     private var piSessionPersistenceTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var antigravitySessionPersistenceTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var isAntigravityRegistryLoaded = false
+
+    init(antigravitySessionRegistry: AntigravitySessionRegistry = AntigravitySessionRegistry()) {
+        self.antigravitySessionRegistry = antigravitySessionRegistry
+    }
 
     private var state: SessionState {
         get { stateAccessor?() ?? SessionState() }
@@ -111,6 +125,10 @@ final class SessionDiscoveryCoordinator {
             $0.updatedAt >= cutoff && ($0.tool == .pi || $0.tool == .ohMyPi)
         }
 
+        let antigravitySessions = Result {
+            AntigravitySessionRegistry.recentSessions(in: try antigravitySessionRegistry.load())
+        }
+
         let discoveredCodex = codexRolloutDiscovery.discoverRecentSessions()
         let discoveredClaude = claudeTranscriptDiscovery.discoverRecentSessions()
 
@@ -125,6 +143,7 @@ final class SessionDiscoveryCoordinator {
             cursorRecordsNeedPrune: cursorRecords != allCursor,
             piRecords: piRecords,
             piRecordsNeedPrune: piRecords != allPi,
+            antigravitySessions: antigravitySessions,
             discoveredCodexRecords: discoveredCodex,
             discoveredClaudeSessions: discoveredClaude,
             hooksBinaryURL: HooksBinaryLocator.locate(
@@ -155,7 +174,7 @@ final class SessionDiscoveryCoordinator {
 
         // Restore persisted Codex sessions.
         if !payload.codexRecords.isEmpty {
-            state = SessionState(sessions: payload.codexRecords.map(\.restorableSession))
+            state = SessionState(sessions: mergeDiscoveredSessions(payload.codexRecords.map(\.restorableSession)))
             onStatusMessage?("Restored \(payload.codexRecords.count) recent Codex session(s) from local cache.")
         }
 
@@ -205,6 +224,23 @@ final class SessionDiscoveryCoordinator {
             onStatusMessage?("Discovered \(payload.discoveredClaudeSessions.count) recent Claude session(s) from local transcripts.")
         }
 
+        switch payload.antigravitySessions {
+        case let .success(snapshots):
+            let missing = snapshots.filter { state.session(id: $0.id) == nil }
+            if !missing.isEmpty {
+                let restored = missing.map(AntigravitySessionRegistry.restorableSession)
+                state = SessionState(sessions: mergeDiscoveredSessions(restored))
+                onStatusMessage?("Restored \(restored.count) recent Antigravity session(s) from local registry.")
+            }
+            isAntigravityRegistryLoaded = true
+            scheduleAntigravitySessionPersistence()
+        case let .failure(error):
+            isAntigravityRegistryLoaded = false
+            let message = "Failed to read Antigravity session registry: \(error.localizedDescription)"
+            NSLog("[OpenIsland] %@", message)
+            onStatusMessage?(message)
+        }
+
         // Sync rollout tracking with current sessions.
         refreshCodexRolloutTracking()
     }
@@ -247,16 +283,30 @@ final class SessionDiscoveryCoordinator {
 
         if discoveredIsNewer {
             merged.title = discovered.title
-            merged.phase = discovered.phase
-            merged.summary = discovered.summary
             merged.updatedAt = discovered.updatedAt
-            merged.permissionRequest = discovered.permissionRequest
-            merged.questionPrompt = discovered.questionPrompt
+            let preservesDesktopRequest = discovered.isCodexAppSession && (
+                (existing.phase == .waitingForApproval && existing.permissionRequest != nil && discovered.permissionRequest == nil)
+                    || (existing.phase == .waitingForAnswer && existing.questionPrompt != nil && discovered.questionPrompt == nil)
+            )
+            // Rollouts do not carry the hook bridge's actionable requests.
+            // Only the request lifecycle should dismiss those controls.
+            if !preservesDesktopRequest {
+                merged.phase = discovered.phase
+                merged.summary = discovered.summary
+                merged.permissionRequest = discovered.permissionRequest
+                merged.questionPrompt = discovered.questionPrompt
+            }
         }
 
         merged.origin = existing.origin ?? discovered.origin
         merged.attachmentState = mergeAttachmentState(existing.attachmentState, discovered.attachmentState)
-        merged.jumpTarget = existing.jumpTarget ?? discovered.jumpTarget
+        if existing.tool == .codex,
+           existing.jumpTarget?.terminalApp.caseInsensitiveCompare("Unknown") == .orderedSame,
+           discovered.jumpTarget?.terminalApp == "Codex.app" {
+            merged.jumpTarget = discovered.jumpTarget
+        } else {
+            merged.jumpTarget = existing.jumpTarget ?? discovered.jumpTarget
+        }
         merged.codexMetadata = mergeCodexMetadata(existing.codexMetadata, discovered.codexMetadata)
         merged.claudeMetadata = mergeClaudeMetadata(existing.claudeMetadata, discovered.claudeMetadata)
         merged.openCodeMetadata = mergeOpenCodeMetadata(existing.openCodeMetadata, discovered.openCodeMetadata)
@@ -266,6 +316,9 @@ final class SessionDiscoveryCoordinator {
         // (hook or rediscovery), preserve that flag so liveness uses the
         // app-level check instead of subprocess polling.
         merged.isCodexAppSession = existing.isCodexAppSession || discovered.isCodexAppSession
+        // Preserve the monitor's liveness decision. Re-reading an unchanged
+        // rollout must not revive a completed, expired desktop thread.
+        // Fresh activity is picked up by the next monitoring pass.
 
         return merged
     }
@@ -353,6 +406,8 @@ final class SessionDiscoveryCoordinator {
         _ existing: CodexSessionMetadata?,
         _ discovered: CodexSessionMetadata?
     ) -> CodexSessionMetadata? {
+        let existing = existing?.sanitizedPrompts
+        let discovered = discovered?.sanitizedPrompts
         guard let existing else {
             return discovered?.isEmpty == true ? nil : discovered
         }
@@ -361,12 +416,7 @@ final class SessionDiscoveryCoordinator {
             return existing.isEmpty ? nil : existing
         }
 
-        let existingInitialPrompt = existing.initialUserPrompt
-        let shouldReplaceInitialPrompt =
-            existingInitialPrompt.map(CodexRolloutReducer.isInjectedPromptBlock) ?? false
-        let initialUserPrompt = shouldReplaceInitialPrompt
-            ? discovered.initialUserPrompt ?? discovered.lastUserPrompt ?? existingInitialPrompt
-            : existingInitialPrompt ?? discovered.initialUserPrompt ?? discovered.lastUserPrompt
+        let initialUserPrompt = existing.initialUserPrompt ?? discovered.initialUserPrompt ?? discovered.lastUserPrompt
 
         let merged = CodexSessionMetadata(
             transcriptPath: discovered.transcriptPath ?? existing.transcriptPath,
@@ -481,42 +531,49 @@ final class SessionDiscoveryCoordinator {
     }
 
     private func applyCodexAppRediscovery(_ records: [CodexTrackedSessionRecord]) {
-        let existingIDs = Set(state.sessions.filter { $0.tool == .codex }.map(\.id))
-        let existingPaths = Set(state.sessions.compactMap(\.codexMetadata?.transcriptPath))
+        let existingCodexSessions = state.sessions.filter { $0.tool == .codex }
+        let existingIDs = Set(existingCodexSessions.map(\.id))
+        let recordsToMerge = codexAppRediscoveryRecords(
+            from: records,
+            existingSessions: state.sessions
+        )
+        guard !recordsToMerge.isEmpty else { return }
 
-        let newRecords = records.filter { record in
-            !existingIDs.contains(record.sessionID)
-                && (record.codexMetadata?.transcriptPath).map { !existingPaths.contains($0) } ?? true
-        }
-        guard !newRecords.isEmpty else { return }
-
-        let newSessions = newRecords.map { record -> AgentSession in
+        let discoveredSessions = recordsToMerge.map { record -> AgentSession in
             var session = record.session
-            session.isCodexAppSession = true
-            session.isProcessAlive = true
-            // Prefer the discovered record's cwd (sourced from the rollout
-            // file's session_meta) over an empty fallback.
-            let cwd = record.jumpTarget?.workingDirectory ?? ""
-            if session.jumpTarget == nil {
-                session.jumpTarget = JumpTarget(
-                    terminalApp: "Codex.app",
-                    workspaceName: URL(fileURLWithPath: cwd).lastPathComponent,
-                    paneTitle: session.title,
-                    workingDirectory: cwd.isEmpty ? nil : cwd,
-                    codexThreadID: session.id
-                )
-            } else {
-                session.jumpTarget?.terminalApp = "Codex.app"
-                session.jumpTarget?.codexThreadID = session.id
+            if session.isCodexAppSession {
+                session.isProcessAlive = true
             }
             return session
         }
 
-        let merged = mergeDiscoveredSessions(newSessions)
+        let merged = mergeDiscoveredSessions(discoveredSessions)
         state = SessionState(sessions: merged)
         refreshCodexRolloutTracking()
         scheduleCodexSessionPersistence()
-        onStatusMessage?("Discovered \(newRecords.count) new Codex.app session(s) via rollout re-scan.")
+        let newCount = recordsToMerge.count { !existingIDs.contains($0.sessionID) }
+        let upgradedCount = recordsToMerge.count - newCount
+        if newCount > 0 {
+            onStatusMessage?("Discovered \(newCount) new Codex session(s) via rollout re-scan.")
+        } else if upgradedCount > 0 {
+            onStatusMessage?("Identified \(upgradedCount) Codex.app session(s) via rollout re-scan.")
+        }
+    }
+
+    func codexAppRediscoveryRecords(
+        from records: [CodexTrackedSessionRecord],
+        existingSessions: [AgentSession]
+    ) -> [CodexTrackedSessionRecord] {
+        let existingCodexIDs = Set(existingSessions.lazy.filter { $0.tool == .codex }.map(\.id))
+        let existingPaths = Set(existingSessions.compactMap(\.codexMetadata?.transcriptPath))
+
+        return records.filter { record in
+            guard record.jumpTarget?.terminalApp == "Codex.app" else { return false }
+            if existingCodexIDs.contains(record.sessionID) {
+                return true
+            }
+            return (record.codexMetadata?.transcriptPath).map { !existingPaths.contains($0) } ?? true
+        }
     }
 
     // MARK: - Persistence scheduling
@@ -618,6 +675,16 @@ final class SessionDiscoveryCoordinator {
         let registry = piSessionRegistry
         piSessionPersistenceTask = Self.persistenceTask {
             try registry.save(records)
+        }
+    }
+
+    func scheduleAntigravitySessionPersistence() {
+        guard isAntigravityRegistryLoaded else { return }
+        antigravitySessionPersistenceTask?.cancel()
+        let sessions = AntigravitySessionRegistry.recentSessions(in: state.sessions)
+        let registry = antigravitySessionRegistry
+        antigravitySessionPersistenceTask = Self.persistenceTask {
+            try registry.save(sessions)
         }
     }
 }

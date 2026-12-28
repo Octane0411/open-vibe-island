@@ -424,10 +424,13 @@ struct SetupSettingsPane: View {
     @State private var confirmingUninstallCodebuddy = false
     @State private var confirmingUninstallCursor = false
     @State private var confirmingUninstallGemini = false
+    @State private var confirmingUninstallAntigravity = false
     @State private var confirmingUninstallKimi = false
     @State private var confirmingUninstallGrok = false
+    @State private var confirmingUninstallZcode = false
     @State private var confirmingUninstallPi = false
     @State private var confirmingUninstallOhMyPi = false
+    @State private var confirmingUninstallHermes = false
     @State private var confirmingUninstallClaudeUsage = false
 
     private var lang: LanguageManager { model.lang }
@@ -478,6 +481,7 @@ struct SetupSettingsPane: View {
                 hookRow(
                     name: "OpenCode",
                     installed: model.openCodePluginInstalled,
+                    updateAvailable: !model.openCodePluginCurrent,
                     busy: model.isOpenCodeSetupBusy,
                     requiresBinary: false,
                     configLocationURL: model.openCodePluginStatus?.configURL,
@@ -597,6 +601,25 @@ struct SetupSettingsPane: View {
                 }
 
                 hookRow(
+                    name: "Antigravity",
+                    installed: model.antigravityHasManagedDefinition,
+                    updateAvailable: model.antigravityHookUpdateAvailable,
+                    busy: model.isAntigravityHookSetupBusy,
+                    configLocationURL: model.antigravityHookStatus?.hooksURL ?? model.antigravityHookConfigURL,
+                    installAction: { model.installAntigravityHooks() },
+                    uninstallAction: { confirmingUninstallAntigravity = true }
+                )
+                .onAppear { model.refreshAntigravityHookStatus() }
+                .alert(lang.t("settings.general.uninstallConfirmTitle"), isPresented: $confirmingUninstallAntigravity) {
+                    Button(lang.t("settings.general.uninstallConfirmAction"), role: .destructive) {
+                        model.uninstallAntigravityHooks()
+                    }
+                    Button(lang.t("settings.general.cancel"), role: .cancel) {}
+                } message: {
+                    Text("This will remove Open Island's managed hook from ~/.gemini/config/hooks.json.")
+                }
+
+                hookRow(
                     name: "Kimi CLI",
                     installed: model.kimiHooksInstalled,
                     busy: model.isKimiHookSetupBusy,
@@ -629,6 +652,23 @@ struct SetupSettingsPane: View {
                     Button(lang.t("settings.general.cancel"), role: .cancel) {}
                 } message: {
                     Text("This will remove Open Island hooks from ~/.grok/hooks/open-island.json.")
+                }
+
+                hookRow(
+                    name: "ZCode",
+                    installed: model.zcodeHooksInstalled,
+                    busy: model.isZcodeHookSetupBusy,
+                    configLocationURL: model.zcodeHookStatus?.configURL,
+                    installAction: { model.installZcodeHooks() },
+                    uninstallAction: { confirmingUninstallZcode = true }
+                )
+                .alert(lang.t("settings.general.uninstallConfirmTitle"), isPresented: $confirmingUninstallZcode) {
+                    Button(lang.t("settings.general.uninstallConfirmAction"), role: .destructive) {
+                        model.uninstallZcodeHooks()
+                    }
+                    Button(lang.t("settings.general.cancel"), role: .cancel) {}
+                } message: {
+                    Text("This will remove Open Island hooks from ~/.zcode/cli/config.json.")
                 }
 
                 hookRow(
@@ -665,6 +705,23 @@ struct SetupSettingsPane: View {
                     Button(lang.t("settings.general.cancel"), role: .cancel) {}
                 } message: {
                     Text("This will remove the Open Island extension from ~/.omp/agent/extensions/.")
+                }
+
+                hookRow(
+                    name: "Hermes",
+                    installed: model.hermesHooksInstalled,
+                    busy: model.isHermesHookSetupBusy,
+                    configLocationURL: hermesHookConfigURL,
+                    installAction: { model.installHermesHooks() },
+                    uninstallAction: { confirmingUninstallHermes = true }
+                )
+                .alert(lang.t("settings.general.uninstallConfirmTitle"), isPresented: $confirmingUninstallHermes) {
+                    Button(lang.t("settings.general.uninstallConfirmAction"), role: .destructive) {
+                        model.uninstallHermesHooks()
+                    }
+                    Button(lang.t("settings.general.cancel"), role: .cancel) {}
+                } message: {
+                    Text("This will remove Open Island hooks from ~/.hermes/config.yaml.")
                 }
             }
 
@@ -735,15 +792,18 @@ struct SetupSettingsPane: View {
                 Button(lang.t("setup.installAll")) {
                     if !model.claudeHooksInstalled { model.installClaudeHooks() }
                     if !model.codexHooksInstalled { model.installCodexHooks() }
-                    if !model.openCodePluginInstalled { model.installOpenCodePlugin() }
+                    if !model.openCodePluginCurrent { model.installOpenCodePlugin() }
                     if !model.qoderHooksInstalled { model.installQoderHooks() }
                     if !model.qwenCodeHooksInstalled { model.installQwenCodeHooks() }
                     if !model.factoryHooksInstalled { model.installFactoryHooks() }
                     if !model.codebuddyHooksInstalled { model.installCodebuddyHooks() }
                     if !model.cursorHooksInstalled { model.installCursorHooks() }
                     if !model.geminiHooksInstalled { model.installGeminiHooks() }
+                    if !model.antigravityHooksInstalled { model.installAntigravityHooks() }
                     if !model.kimiHooksInstalled { model.installKimiHooks() }
                     if !model.grokHooksInstalled { model.installGrokHooks() }
+                    if !model.zcodeHooksInstalled { model.installZcodeHooks() }
+                    if !model.hermesHooksInstalled { model.installHermesHooks() }
                     if !model.piExtensionInstalled { model.installPiExtension() }
                     if !model.ohMyPiExtensionInstalled { model.installOhMyPiExtension() }
                     if !model.claudeUsageInstalled { model.installClaudeUsageBridge() }
@@ -805,10 +865,11 @@ struct SetupSettingsPane: View {
     }
 
     private var allReady: Bool {
-        model.claudeHooksInstalled && model.codexHooksInstalled && model.openCodePluginInstalled
+        model.claudeHooksInstalled && model.codexHooksInstalled && model.openCodePluginCurrent
             && model.qoderHooksInstalled && model.qwenCodeHooksInstalled && model.factoryHooksInstalled && model.codebuddyHooksInstalled
-            && model.cursorHooksInstalled && model.geminiHooksInstalled && model.kimiHooksInstalled
-            && model.grokHooksInstalled
+            && model.cursorHooksInstalled && model.geminiHooksInstalled && model.antigravityHooksInstalled && model.kimiHooksInstalled
+            && model.grokHooksInstalled && model.zcodeHooksInstalled
+            && model.hermesHooksInstalled
             && model.piExtensionInstalled && model.ohMyPiExtensionInstalled && model.claudeUsageInstalled
     }
 
@@ -846,6 +907,11 @@ struct SetupSettingsPane: View {
     private var geminiHookConfigURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/settings.json")
+    }
+
+    private var hermesHookConfigURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".hermes/config.yaml")
     }
 
     private var hasErrors: Bool {
@@ -957,6 +1023,7 @@ struct SetupSettingsPane: View {
     private func hookRow(
         name: String,
         installed: Bool,
+        updateAvailable: Bool = false,
         busy: Bool,
         requiresBinary: Bool = true,
         configLocationURL: URL? = nil,
@@ -979,16 +1046,24 @@ struct SetupSettingsPane: View {
                         .help(lang.t("setup.revealConfigLocation"))
                     }
                     HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text(lang.t("settings.general.activated"))
+                        Image(systemName: updateAvailable ? "arrow.triangle.2.circlepath.circle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(updateAvailable ? .orange : .green)
+                        Text(updateAvailable ? lang.t("settings.general.updateAvailable") : lang.t("settings.general.activated"))
                             .foregroundStyle(.secondary)
+                    }
+                    if updateAvailable {
+                        Button(lang.t("settings.general.update")) {
+                            installAction()
+                        }
+                        .font(.caption)
+                        .disabled(busy || (requiresBinary && model.hooksBinaryURL == nil))
                     }
                     Button(lang.t("settings.general.uninstall")) {
                         uninstallAction()
                     }
                     .foregroundStyle(.red)
                     .font(.caption)
+                    .disabled(busy)
                 }
             } else if busy {
                 ProgressView().controlSize(.small)

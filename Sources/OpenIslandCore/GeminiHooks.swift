@@ -201,11 +201,16 @@ public extension GeminiHookPayload {
         return clipped(stringValue(for: details), limit: 160)
     }
 
-    func withRuntimeContext(environment: [String: String]) -> GeminiHookPayload {
+    func withRuntimeContext(
+        environment: [String: String],
+        allowFocusedTerminalLocator: Bool = true
+    ) -> GeminiHookPayload {
         withRuntimeContext(
             environment: environment,
             currentTTYProvider: { currentTTY() },
-            terminalLocatorProvider: { terminalLocator(for: $0) }
+            terminalLocatorProvider: allowFocusedTerminalLocator
+                ? { terminalLocator(for: $0) }
+                : { _ in (nil, nil, nil) }
         )
     }
 
@@ -218,6 +223,11 @@ public extension GeminiHookPayload {
 
         if payload.terminalApp == nil {
             payload.terminalApp = inferTerminalApp(from: environment)
+        }
+
+        // Rex sets REX_BLOCK to the pane's block ID, which `rex block focus` accepts.
+        if payload.terminalApp == "Rex", payload.terminalSessionID == nil {
+            payload.terminalSessionID = environment["REX_BLOCK"]
         }
 
         if payload.terminalTTY == nil {
@@ -257,7 +267,7 @@ public extension GeminiHookPayload {
     }
 
     private static let noLocatorTerminalApps: Set<String> = [
-        "cmux", "kaku", "wezterm", "zellij",
+        "cmux", "kaku", "rex", "wezterm", "zellij",
         "vs code", "vs code insiders", "cursor", "windsurf", "trae",
         "intellij idea", "webstorm", "pycharm", "goland", "clion",
         "rubymine", "phpstorm", "rider", "rustrover"
@@ -330,6 +340,13 @@ public extension GeminiHookPayload {
     }
 
     private func inferTerminalApp(from environment: [String: String]) -> String? {
+        // A Rex shell can inherit ITERM_SESSION_ID when Rex is launched from iTerm.
+        if environment["TERM_PROGRAM"]?.lowercased() == "rex",
+           environment["CMUX_WORKSPACE_ID"] == nil, environment["CMUX_SOCKET_PATH"] == nil,
+           environment["ZELLIJ"] == nil {
+            return "Rex"
+        }
+
         if environment["ITERM_SESSION_ID"] != nil || environment["LC_TERMINAL"] == "iTerm2" {
             return "iTerm"
         }
@@ -364,6 +381,8 @@ public extension GeminiHookPayload {
             return "WezTerm"
         case .some("kaku"):
             return "Kaku"
+        case .some("rex"):
+            return "Rex"
         case .some("vscode"):
             return "VS Code"
         case .some("vscode-insiders"):

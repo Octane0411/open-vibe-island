@@ -55,7 +55,9 @@ final class ProcessMonitoringCoordinator {
     private static let cursorStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let codexAppStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let claudeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
+    private static let openCodeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let conductorStalenessTimeout: TimeInterval = 600  // 10 minutes
+    private static let hermesStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let piHeartbeatTimeout: TimeInterval = 45
 
     static func monitoringPollInterval(
@@ -384,6 +386,8 @@ final class ProcessMonitoringCoordinator {
             payload.sessionID
         case let .piSessionMetadataUpdated(payload):
             payload.sessionID
+        case let .hermesSessionMetadataUpdated(payload):
+            payload.sessionID
         case let .sessionHeartbeat(payload):
             payload.sessionID
         case let .actionableStateResolved(payload):
@@ -399,10 +403,12 @@ final class ProcessMonitoringCoordinator {
     /// Codex/Claude/Gemini).
     func sessionIDsWithAliveProcesses(
         activeProcesses: [ActiveProcessSnapshot],
-        isCodexAppRunning: Bool
+        isCodexAppRunning: Bool,
+        isOpenCodeAppRunning: Bool? = nil
     ) -> Set<String> {
         var aliveIDs: Set<String> = []
         let sessions = state.sessions
+        let isOpenCodeAppRunning = isOpenCodeAppRunning ?? Self.isOpenCodeDesktopAppRunning()
 
         // Codex CLI sessions: match by session ID directly.
         let codexProcessIDs = Set(
@@ -498,6 +504,17 @@ final class ProcessMonitoringCoordinator {
             }
         }
 
+        if isOpenCodeAppRunning {
+            for session in trackedOpenCodeSessions where session.jumpTarget?.terminalApp == "OpenCode.app" {
+                if session.isSessionEnded { continue }
+                let isStale = session.phase == .completed
+                    && session.updatedAt.addingTimeInterval(Self.openCodeDesktopStalenessTimeout) < Date.now
+                if !isStale {
+                    aliveIDs.insert(session.id)
+                }
+            }
+        }
+
         // Gemini sessions are hook-managed, but Gemini does not expose a stable
         // session ID through process discovery. Match each active Gemini process
         // to at most one tracked session, preferring the freshest transcript in
@@ -526,6 +543,77 @@ final class ProcessMonitoringCoordinator {
         let hasKimiProcess = activeProcesses.contains { $0.tool == .kimiCLI }
         if hasKimiProcess {
             for session in sessions where session.tool == .kimiCLI && !session.isDemoSession {
+                aliveIDs.insert(session.id)
+            }
+        }
+
+        // Antigravity spans three surfaces (Desktop app, IDE, CLI `agy`) sharing
+        // `~/.gemini/config/hooks.json`. Keep each tracked session alive while its
+        // owning surface has a live process (or running macOS app bundle).
+        let trackedAntigravitySessions = sessions.filter {
+            $0.tool == .antigravity && !$0.isDemoSession && !$0.isSessionEnded
+        }
+        if !trackedAntigravitySessions.isEmpty {
+            let antigravityProcesses = activeProcesses.filter { $0.tool == .antigravity }
+            let runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+            let hasDesktop = runningBundleIDs.contains(AntigravityRuntime.desktopBundleIdentifier)
+                || antigravityProcesses.contains { $0.terminalApp == AntigravityRuntime.desktopAppName }
+            let hasIDE = runningBundleIDs.contains(AntigravityRuntime.ideBundleIdentifier)
+                || antigravityProcesses.contains { $0.terminalApp == AntigravityRuntime.ideAppName }
+            let cliProcesses = antigravityProcesses.filter {
+                $0.terminalApp != AntigravityRuntime.desktopAppName
+                    && $0.terminalApp != AntigravityRuntime.ideAppName
+            }
+
+            let cliSessions = trackedAntigravitySessions.filter {
+                $0.antigravityMetadata?.surface == .cli
+            }
+            var claimedCLISessionIDs: Set<String> = []
+            var hasUnmatchedCLIProcess = false
+            for process in cliProcesses {
+                switch uniqueTrackedGrokSession(
+                    for: process,
+                    sessions: cliSessions,
+                    claimedSessionIDs: claimedCLISessionIDs
+                ) {
+                case .matched(let matched):
+                    aliveIDs.insert(matched.id)
+                    claimedCLISessionIDs.insert(matched.id)
+                case .ambiguous:
+                    hasUnmatchedCLIProcess = true
+                case .rejectedConflict:
+                    break
+                }
+            }
+            if hasUnmatchedCLIProcess || (!cliProcesses.isEmpty && claimedCLISessionIDs.isEmpty) {
+                for session in cliSessions where !claimedCLISessionIDs.contains(session.id) {
+                    aliveIDs.insert(session.id)
+                }
+            }
+
+            for session in trackedAntigravitySessions {
+                switch session.antigravityMetadata?.surface ?? .desktop {
+                case .desktop:
+                    if hasDesktop {
+                        aliveIDs.insert(session.id)
+                    }
+                case .ide:
+                    if hasIDE {
+                        aliveIDs.insert(session.id)
+                    }
+                case .cli:
+                    break
+                }
+            }
+        }
+
+        // ZCode sessions are hook-managed and all share one Electron app
+        // process, so per-session UUIDs cannot be recovered from ps/lsof.
+        // Same conservative fallback as Kimi: while any zcode process exists,
+        // keep every tracked ZCode session alive.
+        let hasZcodeProcess = activeProcesses.contains { $0.tool == .zcode }
+        if hasZcodeProcess {
+            for session in sessions where session.tool == .zcode && !session.isDemoSession {
                 aliveIDs.insert(session.id)
             }
         }
@@ -564,6 +652,29 @@ final class ProcessMonitoringCoordinator {
         if hasUnmatchedGrokProcess || (!grokProcesses.isEmpty && claimedGrokSessionIDs.isEmpty) {
             for session in trackedGrokSessions where !claimedGrokSessionIDs.contains(session.id) {
                 aliveIDs.insert(session.id)
+            }
+        }
+
+        // Hermes sessions are hook-managed. ps/lsof can see the Hermes TUI
+        // processes (node ui-tui/entry.js + python tui_gateway.entry) but
+        // cannot recover a Hermes session ID, so no unique per-session match
+        // is possible (same situation as Grok). While any Hermes process is
+        // alive, keep non-ended Hermes sessions in the alive set so the
+        // hook-managed processNotSeenCount path does not evict them two
+        // polls after their last hook event. Explicit SessionEnd still wins —
+        // ended sessions are skipped here and ignored by
+        // SessionState.markProcessLiveness once isSessionEnded.
+        // Completed sessions expire after a staleness window (same as Codex,
+        // Cursor, Claude Desktop) so idle sessions don't accumulate forever.
+        let hasHermesProcess = activeProcesses.contains { $0.tool == .hermes }
+        if hasHermesProcess {
+            for session in sessions
+            where session.tool == .hermes && !session.isDemoSession && !session.isSessionEnded {
+                let isStale = session.phase == .completed
+                    && session.updatedAt.addingTimeInterval(Self.hermesStalenessTimeout) < Date.now
+                if !isStale {
+                    aliveIDs.insert(session.id)
+                }
             }
         }
 
@@ -1430,6 +1541,12 @@ final class ProcessMonitoringCoordinator {
         }
     }
 
+    static func isOpenCodeDesktopAppRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.bundleIdentifier == "ai.opencode.desktop"
+        }
+    }
+
     /// Check whether the Conductor app is currently running.  Uses
     /// `NSWorkspace.shared.runningApplications` for the same reason as
     /// ``isClaudeDesktopAppRunning()``.
@@ -1507,6 +1624,8 @@ final class ProcessMonitoringCoordinator {
             return "iTerm"
         case "cmux":
             return "cmux"
+        case "rex":
+            return "Rex"
         case "warp", "warpterminal":
             return "Warp"
         case "kaku":
@@ -1595,6 +1714,12 @@ final class ProcessMonitoringCoordinator {
             return "Pi \(session.id.prefix(8))"
         case .ohMyPi:
             return "Oh My Pi \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity \(session.id.prefix(8))"
+        case .zcode:
+            return "ZCode \(session.id.prefix(8))"
+        case .hermes:
+            return "Hermes \(session.id.prefix(8))"
         }
     }
 }

@@ -27,8 +27,11 @@ final class HookInstallationCoordinator {
     var openCodePluginStatus: OpenCodePluginInstallationStatus?
     var cursorHookStatus: CursorHookInstallationStatus?
     var geminiHookStatus: GeminiHookInstallationStatus?
+    var antigravityHookStatus: AntigravityHookInstallationStatus?
     var kimiHookStatus: KimiHookInstallationStatus?
     var grokHookStatus: GrokHookInstallationStatus?
+    var zcodeHookStatus: ZCodeHookInstallationStatus?
+    var hermesHookStatus: HermesHookInstallationStatus?
     var piExtensionStatus: PiExtensionInstallationStatus?
     var ohMyPiExtensionStatus: PiExtensionInstallationStatus?
     var claudeStatusLineStatus: ClaudeStatusLineInstallationStatus?
@@ -44,8 +47,11 @@ final class HookInstallationCoordinator {
     var isOpenCodeSetupBusy = false
     var isCursorHookSetupBusy = false
     var isGeminiHookSetupBusy = false
+    var isAntigravityHookSetupBusy = false
     var isKimiHookSetupBusy = false
     var isGrokHookSetupBusy = false
+    var isZcodeHookSetupBusy = false
+    var isHermesHookSetupBusy = false
     var isPiSetupBusy = false
     var isOhMyPiSetupBusy = false
     var isClaudeUsageSetupBusy = false
@@ -95,10 +101,22 @@ final class HookInstallationCoordinator {
     private let geminiHookInstallationManager = GeminiHookInstallationManager()
 
     @ObservationIgnored
+    private let antigravityHookInstallationManager = AntigravityHookInstallationManager()
+
+    @ObservationIgnored
+    private var antigravityMutationTask: Task<Void, Never>?
+
+    var antigravityHookConfigURL: URL { antigravityHookInstallationManager.hooksURL }
+
+    @ObservationIgnored
     private let kimiHookInstallationManager = KimiHookInstallationManager()
 
     @ObservationIgnored
     private let grokHookInstallationManager = GrokHookInstallationManager()
+
+    @ObservationIgnored
+    private let zcodeHookInstallationManager = ZCodeHookInstallationManager()
+    private let hermesHookInstallationManager = HermesHookInstallationManager()
     private let piExtensionInstallationManager: PiExtensionInstallationManager
 
     @ObservationIgnored
@@ -160,12 +178,32 @@ final class HookInstallationCoordinator {
         geminiHookStatus?.managedHooksPresent == true
     }
 
+    var antigravityHooksInstalled: Bool {
+        antigravityHookStatus?.managedHooksPresent == true
+    }
+
+    var antigravityHasManagedDefinition: Bool {
+        antigravityHookStatus?.hasManagedDefinition == true
+    }
+
+    var antigravityHookUpdateAvailable: Bool {
+        antigravityHookStatus?.updateAvailable == true
+    }
+
     var kimiHooksInstalled: Bool {
         kimiHookStatus?.managedHooksPresent == true
     }
 
     var grokHooksInstalled: Bool {
         grokHookStatus?.managedHooksPresent == true
+    }
+
+    var zcodeHooksInstalled: Bool {
+        zcodeHookStatus?.managedHooksPresent == true
+    }
+
+    var hermesHooksInstalled: Bool {
+        hermesHookStatus?.managedHooksPresent == true
     }
 
     var piExtensionInstalled: Bool {
@@ -326,6 +364,9 @@ final class HookInstallationCoordinator {
         }
 
         if status.isInstalled {
+            if !status.pluginCurrent {
+                return "managed plugin update available"
+            }
             return "managed plugin present in \(status.pluginsDirectory.path)"
         }
 
@@ -421,6 +462,18 @@ final class HookInstallationCoordinator {
         return "Grok hooks not installed"
     }
 
+    var zcodeHookStatusTitle: String {
+        if zcodeHooksInstalled {
+            return "ZCode hooks installed"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Hook binary not found"
+        }
+
+        return "ZCode hooks not installed"
+    }
+
     var grokHookStatusSummary: String {
         guard grokHookStatus != nil else {
             return "Reading ~/.grok/hooks/open-island.json."
@@ -435,6 +488,86 @@ final class HookInstallationCoordinator {
         }
 
         return "no managed Grok hooks"
+    }
+
+    var zcodeHookStatusSummary: String {
+        guard zcodeHookStatus != nil else {
+            return "Reading ~/.zcode/cli/config.json."
+        }
+
+        if zcodeHooksInstalled {
+            return "managed hooks present"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Build OpenIslandHooks before installing."
+        }
+
+        return "no managed ZCode hooks"
+    }
+
+    var hermesHookStatusTitle: String {
+        if hermesHooksInstalled {
+            return "Hermes hooks installed"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Hook binary not found"
+        }
+
+        return "Hermes hooks not installed"
+    }
+
+    var hermesHookStatusSummary: String {
+        guard hermesHookStatus != nil else {
+            return "Reading ~/.hermes/config.yaml."
+        }
+
+        if hermesHooksInstalled {
+            return "managed hooks present"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Build OpenIslandHooks before installing."
+        }
+
+        return "no managed Hermes hooks"
+    }
+
+    var antigravityHookStatusTitle: String {
+        if antigravityHooksInstalled {
+            return "Antigravity hooks installed"
+        }
+
+        if antigravityHasManagedDefinition {
+            return "Antigravity hooks need update"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Hook binary not found"
+        }
+
+        return "Antigravity hooks not installed"
+    }
+
+    var antigravityHookStatusSummary: String {
+        guard antigravityHookStatus != nil else {
+            return "Reading ~/.gemini/config/hooks.json."
+        }
+
+        if antigravityHooksInstalled {
+            return "managed hooks present"
+        }
+
+        if antigravityHasManagedDefinition {
+            return "managed definition present (update or repair required)"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Build OpenIslandHooks before installing."
+        }
+
+        return "no managed Antigravity hooks"
     }
 
     var codexHookStatusTitle: String {
@@ -497,21 +630,35 @@ final class HookInstallationCoordinator {
     func updateHooksBinaryIfNeeded() {
         guard let sourceURL = hooksBinaryURL else { return }
 
-        Task { @MainActor [weak self] in
+        enqueueAntigravityMutation(setBusy: false) { [weak self] in
             guard let self else { return }
-            do {
-                let source = sourceURL
-                let updated = try await Task.detached(priority: .utility) {
-                    try ManagedHooksBinary.updateIfNeeded(from: source)
-                }.value
-                if updated {
-                    self.onStatusMessage?("Hooks binary updated to match the current app version.")
-                    self.refreshCodexHookStatus()
-                    self.refreshClaudeHookStatus()
-                    self.refreshCursorHookStatus()
-                }
-            } catch {
+            let manager = self.antigravityHookInstallationManager
+            let (commonResult, antigravityResult) = await Task.detached(priority: .utility) {
+                let common = Result { try ManagedHooksBinary.updateIfNeeded(from: sourceURL) }
+                let antigravity = Result { try manager.updateIfNeeded(hooksBinaryURL: sourceURL) }
+                return (common, antigravity)
+            }.value
+
+            switch commonResult {
+            case .success(true):
+                self.onStatusMessage?("Hooks binary updated to match the current app version.")
+                self.refreshCodexHookStatus()
+                self.refreshClaudeHookStatus()
+                self.refreshCursorHookStatus()
+                self.refreshAntigravityHookStatus()
+            case .success(false):
+                break
+            case let .failure(error):
                 self.onStatusMessage?("Failed to update hooks binary: \(error.localizedDescription)")
+            }
+
+            switch antigravityResult {
+            case .success(true):
+                self.refreshAntigravityHookStatus()
+            case .success(false):
+                break
+            case let .failure(error):
+                self.onStatusMessage?("Failed to update Antigravity hooks: \(error.localizedDescription)")
             }
         }
     }
@@ -696,7 +843,9 @@ final class HookInstallationCoordinator {
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    let status = try self.openCodePluginInstallationManager.status()
+                    let status = try self.openCodePluginInstallationManager.status(
+                        expectedPluginData: self.loadBundledOpenCodePlugin()
+                    )
                     self.openCodePluginStatus = status
                 } catch {
                     self.onStatusMessage?("Failed to read OpenCode plugin status: \(error.localizedDescription)")
@@ -745,6 +894,16 @@ final class HookInstallationCoordinator {
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
                 do {
+                    let status = try self.antigravityHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                    self.antigravityHookStatus = status
+                } catch {
+                    self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
+                }
+            }
+
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
+                do {
                     let status = try self.kimiHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
                     self.kimiHookStatus = status
                 } catch {
@@ -764,6 +923,26 @@ final class HookInstallationCoordinator {
 
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
+                do {
+                    let status = try self.zcodeHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                    self.zcodeHookStatus = status
+                } catch {
+                    self.onStatusMessage?("Failed to read ZCode hook status: \(error.localizedDescription)")
+                }
+            }
+
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    let status = try self.hermesHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                    self.hermesHookStatus = status
+                } catch {
+                    self.onStatusMessage?("Failed to read Hermes hook status: \(error.localizedDescription)")
+                }
+            }
+
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
                 self.loadPiExtensionStatuses()
             }
         }
@@ -774,7 +953,9 @@ final class HookInstallationCoordinator {
             guard let self else { return }
 
             do {
-                let status = try self.openCodePluginInstallationManager.status()
+                let status = try self.openCodePluginInstallationManager.status(
+                    expectedPluginData: self.loadBundledOpenCodePlugin()
+                )
                 self.openCodePluginStatus = status
             } catch {
                 self.onStatusMessage?("Failed to read OpenCode plugin status: \(error.localizedDescription)")
@@ -791,6 +972,22 @@ final class HookInstallationCoordinator {
                 self.cursorHookStatus = status
             } catch {
                 self.onStatusMessage?("Failed to read Cursor hook status: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshAntigravityHookStatus() {
+        Task { [weak self] in
+            guard let self else { return }
+            let manager = self.antigravityHookInstallationManager
+            let binaryURL = self.hooksBinaryURL
+            do {
+                let status = try await Task.detached(priority: .utility) {
+                    try manager.status(hooksBinaryURL: binaryURL)
+                }.value
+                self.antigravityHookStatus = status
+            } catch {
+                self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
             }
         }
     }
@@ -830,6 +1027,32 @@ final class HookInstallationCoordinator {
                 self.grokHookStatus = status
             } catch {
                 self.onStatusMessage?("Failed to read Grok hook status: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshZcodeHookStatus() {
+        Task { [weak self] in
+            guard let self else { return }
+
+            do {
+                let status = try self.zcodeHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                self.zcodeHookStatus = status
+            } catch {
+                self.onStatusMessage?("Failed to read ZCode hook status: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshHermesHookStatus() {
+        Task { [weak self] in
+            guard let self else { return }
+
+            do {
+                let status = try self.hermesHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                self.hermesHookStatus = status
+            } catch {
+                self.onStatusMessage?("Failed to read Hermes hook status: \(error.localizedDescription)")
             }
         }
     }
@@ -928,12 +1151,15 @@ final class HookInstallationCoordinator {
         case .qwenCode: return !qwenCodeHooksInstalled
         case .factory: return !factoryHooksInstalled
         case .codebuddy: return !codebuddyHooksInstalled
-        case .openCode: return !openCodePluginInstalled
+        case .openCode: return openCodePluginStatus?.isCurrent != true
         case .gemini: return !geminiHooksInstalled
+        case .antigravity: return !antigravityHasManagedDefinition
         case .kimi: return !kimiHooksInstalled
         case .grok: return !grokHooksInstalled
+        case .zcode: return !zcodeHooksInstalled
         case .pi: return !(piExtensionStatus?.isCurrent ?? false)
         case .ohMyPi: return !(ohMyPiExtensionStatus?.isCurrent ?? false)
+        case .hermes: return !hermesHooksInstalled
         case .claudeUsageBridge: return !claudeUsageInstalled
         }
     }
@@ -957,10 +1183,13 @@ final class HookInstallationCoordinator {
             case .codebuddy: return codebuddyHooksInstalled
             case .openCode: return openCodePluginInstalled
             case .gemini: return geminiHooksInstalled
+            case .antigravity: return antigravityHooksInstalled
             case .kimi: return kimiHooksInstalled
             case .grok: return grokHooksInstalled
+            case .zcode: return zcodeHooksInstalled
             case .pi: return piExtensionInstalled
             case .ohMyPi: return ohMyPiExtensionInstalled
+            case .hermes: return hermesHooksInstalled
             case .claudeUsageBridge: return claudeUsageInstalled
             }
         }
@@ -1189,6 +1418,57 @@ final class HookInstallationCoordinator {
         }
     }
 
+    func installZcodeHooks() {
+        guard let hooksBinaryURL else {
+            onStatusMessage?("Could not find a local OpenIslandHooks binary. Build the package first.")
+            return
+        }
+
+        updateZcodeHooks(userMessage: "Installing ZCode hooks.", intent: .installed) { manager in
+            try manager.install(hooksBinaryURL: hooksBinaryURL)
+        }
+    }
+
+    func uninstallZcodeHooks() {
+        updateZcodeHooks(userMessage: "Removing ZCode hooks.", intent: .uninstalled) { manager in
+            try manager.uninstall()
+        }
+    }
+
+    func installAntigravityHooks() {
+        guard let hooksBinaryURL else {
+            onStatusMessage?("Could not find a local OpenIslandHooks binary. Build the package first.")
+            return
+        }
+
+        updateAntigravityHooks(userMessage: "Installing Antigravity hooks.", intent: .installed) { manager in
+            try manager.install(hooksBinaryURL: hooksBinaryURL)
+        }
+    }
+
+    func uninstallAntigravityHooks() {
+        updateAntigravityHooks(userMessage: "Removing Antigravity hooks.", intent: .uninstalled) { manager in
+            try manager.uninstall()
+        }
+    }
+
+    func installHermesHooks() {
+        guard let hooksBinaryURL else {
+            onStatusMessage?("Could not find a local OpenIslandHooks binary. Build the package first.")
+            return
+        }
+
+        updateHermesHooks(userMessage: "Installing Hermes hooks.", intent: .installed) { manager in
+            try manager.install(hooksBinaryURL: hooksBinaryURL)
+        }
+    }
+
+    func uninstallHermesHooks() {
+        updateHermesHooks(userMessage: "Removing Hermes hooks.", intent: .uninstalled) { manager in
+            try manager.uninstall()
+        }
+    }
+
     func installPiExtension() {
         updatePiExtension(
             manager: piExtensionInstallationManager,
@@ -1303,8 +1583,10 @@ final class HookInstallationCoordinator {
             guard let self else { return }
 
             while !Task.isCancelled {
-                self.refreshClaudeUsageState()
-                try? await Task.sleep(for: .seconds(5))
+                if self.claudeUsageInstalled || ProcessMonitoringCoordinator.isClaudeDesktopAppRunning() {
+                    self.refreshClaudeUsageState()
+                }
+                try? await Task.sleep(for: .seconds(30))
             }
         }
     }
@@ -1512,6 +1794,115 @@ final class HookInstallationCoordinator {
                 }
             } catch {
                 self.onStatusMessage?("Grok hook update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func updateZcodeHooks(
+        userMessage: String,
+        intent: AgentHookIntent,
+        operation: @escaping (ZCodeHookInstallationManager) throws -> ZCodeHookInstallationStatus
+    ) {
+        isZcodeHookSetupBusy = true
+        onStatusMessage?(userMessage)
+
+        Task { [weak self] in
+            guard let self else { return }
+
+            defer { self.isZcodeHookSetupBusy = false }
+
+            do {
+                let status = try operation(self.zcodeHookInstallationManager)
+                self.zcodeHookStatus = status
+                self.intentStore.setIntent(intent, for: .zcode)
+                if status.managedHooksPresent {
+                    self.onStatusMessage?("ZCode hooks are installed and ready.")
+                } else {
+                    self.onStatusMessage?("ZCode hooks are not installed.")
+                }
+            } catch {
+                self.onStatusMessage?("ZCode hook update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Serializes all writes to `~/.gemini/config/hooks.json` (both startup
+    /// auto-refresh and manual Install/Uninstall actions) so concurrent mutations
+    /// cannot race and trigger spurious `configurationChanged` failures.
+    private func enqueueAntigravityMutation(
+        setBusy: Bool,
+        operation: @escaping @MainActor () async -> Void
+    ) {
+        let previous = antigravityMutationTask
+        if setBusy {
+            isAntigravityHookSetupBusy = true
+        }
+        antigravityMutationTask = Task { @MainActor [weak self] in
+            await previous?.value
+            defer {
+                if setBusy {
+                    self?.isAntigravityHookSetupBusy = false
+                }
+            }
+            await operation()
+        }
+    }
+
+    private func updateAntigravityHooks(
+        userMessage: String,
+        intent: AgentHookIntent,
+        operation: @escaping @Sendable (AntigravityHookInstallationManager) throws -> AntigravityHookInstallationStatus
+    ) {
+        guard !isAntigravityHookSetupBusy else { return }
+        onStatusMessage?(userMessage)
+
+        enqueueAntigravityMutation(setBusy: true) { [weak self] in
+            guard let self else { return }
+            let manager = self.antigravityHookInstallationManager
+            do {
+                let status = try await Task.detached(priority: .utility) {
+                    try operation(manager)
+                }.value
+                self.antigravityHookStatus = status
+                self.intentStore.setIntent(intent, for: .antigravity)
+                if status.managedHooksPresent {
+                    self.onStatusMessage?("Antigravity hooks are installed and ready.")
+                } else if status.hasManagedDefinition {
+                    self.onStatusMessage?("Antigravity hooks were updated, but the helper binary is missing or outdated.")
+                } else {
+                    self.onStatusMessage?("Antigravity hooks are not installed.")
+                }
+            } catch {
+                // Keep any write/verification failure visible rather than reporting success.
+                self.onStatusMessage?("Antigravity hook update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func updateHermesHooks(
+        userMessage: String,
+        intent: AgentHookIntent,
+        operation: @escaping (HermesHookInstallationManager) throws -> HermesHookInstallationStatus
+    ) {
+        isHermesHookSetupBusy = true
+        onStatusMessage?(userMessage)
+
+        Task { [weak self] in
+            guard let self else { return }
+
+            defer { self.isHermesHookSetupBusy = false }
+
+            do {
+                let status = try operation(self.hermesHookInstallationManager)
+                self.hermesHookStatus = status
+                self.intentStore.setIntent(intent, for: .hermes)
+                if status.managedHooksPresent {
+                    self.onStatusMessage?("Hermes hooks are installed and ready.")
+                } else {
+                    self.onStatusMessage?("Hermes hooks are not installed.")
+                }
+            } catch {
+                self.onStatusMessage?("Hermes hook update failed: \(error.localizedDescription)")
             }
         }
     }

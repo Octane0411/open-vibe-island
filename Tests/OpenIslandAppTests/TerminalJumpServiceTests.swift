@@ -14,6 +14,25 @@ struct TerminalJumpServiceTests {
     }
 
     @Test
+    func rexBlockMatchPrefersClientOnTargetSessionThenFallsBackToAnyRexClient() {
+        typealias P = TerminalJumpService.RexBlockProcess
+        let processes: [String: P] = [
+            "block:a": P(child: .init(pid: 10), foreground: .init(pid: 11)),
+            "block:b": P(child: .init(pid: 20), foreground: .init(pid: 42)),
+            "block:c": P(child: .init(pid: 99), foreground: nil),
+        ]
+        let blockIDs = ["block:gone", "block:a", "block:b", "block:c"]
+        func match(_ preferred: Set<Int>, _ pids: Set<Int>) -> String? {
+            TerminalJumpService.rexBlockMatch(preferring: preferred, among: pids, blockIDs: blockIDs) { processes[$0] }
+                .map { "\($0.blockID)/\($0.pid)" }
+        }
+
+        #expect(match([99], [42, 99]) == "block:c/99")
+        #expect(match([], [42, 99]) == "block:b/42")
+        #expect(match([7], [7]) == nil)
+    }
+
+    @Test
     func ghosttyJumpScriptActivatesWindowAndRetriesFocusUntilItSticks() {
         let target = JumpTarget(
             terminalApp: "Ghostty",
@@ -129,6 +148,45 @@ struct TerminalJumpServiceTests {
     }
 
     @Test
+    func antigravityJumpActivatesDesktopApp() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            applicationResolver: { bundleID in
+                bundleID == AntigravityRuntime.desktopBundleIdentifier
+                    ? URL(fileURLWithPath: "/Applications/Antigravity.app")
+                    : nil
+            },
+            appRunningChecker: { $0 == AntigravityRuntime.desktopBundleIdentifier },
+            openAction: { openedArguments.values.append($0) }
+        )
+
+        let result = try service.jump(
+            to: JumpTarget(
+                terminalApp: AntigravityRuntime.desktopAppName,
+                workspaceName: "project",
+                paneTitle: "Antigravity ec33ebf9",
+                workingDirectory: "/tmp/project"
+            )
+        )
+        #expect(result == "Activated Antigravity.app.")
+        #expect(openedArguments.values == [["-b", AntigravityRuntime.desktopBundleIdentifier]])
+    }
+
+    @Test
+    func zellijFallbackChoosesATerminalWhenAntigravityIsRunning() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            appRunningChecker: {
+                $0 == AntigravityRuntime.desktopBundleIdentifier || $0 == "fun.tw93.kaku"
+            },
+            openAction: { openedArguments.values.append($0) }
+        )
+
+        _ = try service.jump(to: JumpTarget(terminalApp: "Zellij", workspaceName: "project", paneTitle: "zellij"))
+        #expect(openedArguments.values == [["-b", "fun.tw93.kaku"]])
+    }
+
+    @Test
     func cursorJumpActivatesRunningAppWithoutWorkspaceReuse() throws {
         let openedArguments = OpenedArgumentsBox()
         let service = TerminalJumpService(
@@ -184,6 +242,35 @@ struct TerminalJumpServiceTests {
 
         #expect(result == "Focused the matching Cursor workspace.")
         #expect(openedArguments.values.isEmpty)
+    }
+
+    @Test
+    func openCodeDesktopJumpActivatesDesktopApp() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            applicationResolver: { bundleIdentifier in
+                bundleIdentifier == "ai.opencode.desktop" ? URL(fileURLWithPath: "/Applications/OpenCode.app") : nil
+            },
+            appRunningChecker: { bundleIdentifier in
+                bundleIdentifier == "ai.opencode.desktop"
+            },
+            openAction: { arguments in
+                openedArguments.values.append(arguments)
+            },
+            appleScriptRunner: { _ in "" }
+        )
+
+        let result = try service.jump(
+            to: JumpTarget(
+                terminalApp: "OpenCode.app",
+                workspaceName: "open-vibe-island",
+                paneTitle: "OpenCode open-vibe-island",
+                workingDirectory: "/Users/test/open-vibe-island"
+            )
+        )
+
+        #expect(result == "Activated OpenCode.app.")
+        #expect(openedArguments.values == [["-b", "ai.opencode.desktop"]])
     }
 
     @Test
@@ -355,6 +442,26 @@ struct TerminalJumpServiceTests {
             result.contains("Finder"),
             "Expected Finder fallback, got: \(result)"
         )
+    }
+
+    @Test
+    func unrecognizedHostAppIsActivatedByName() throws {
+        let openedArguments = OpenedArgumentsBox()
+        let service = TerminalJumpService(
+            applicationResolver: { _ in URL(fileURLWithPath: "/Applications/iTerm.app") },
+            appRunningChecker: { _ in true },
+            openAction: { arguments in
+                openedArguments.values.append(arguments)
+            },
+            appleScriptRunner: { _ in "" }
+        )
+
+        let result = try service.jump(
+            to: JumpTarget(terminalApp: "Superset", workspaceName: "my-project", paneTitle: "", workingDirectory: "/tmp")
+        )
+
+        #expect(openedArguments.values == [["-a", "Superset"]])
+        #expect(result == "Activated Superset.")
     }
 
     @Test

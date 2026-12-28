@@ -71,7 +71,15 @@ struct ActiveAgentProcessDiscovery {
             // OpenCode is an exception: it can run inside IDE integrated terminals
             // that don't expose a TTY in `ps` output. Let OpenCode processes
             // through so the liveness fallback can keep their sessions alive.
-            if process.terminalTTY == nil && !isOpenCodeProcess(command: process.command) {
+            // Hermes TUI/gateway processes are also TTY-less, so without this
+            // exemption they would be filtered out and their hook-managed
+            // sessions could be evicted by the liveness polls.
+            // ZCode is an Electron app whose processes never carry a TTY.
+            if process.terminalTTY == nil
+                && !isOpenCodeProcess(command: process.command)
+                && !isHermesProcess(command: process.command)
+                && !isZcodeProcess(command: process.command)
+                && antigravityProcessSurface(command: process.command) == nil {
                 continue
             }
 
@@ -216,6 +224,42 @@ struct ActiveAgentProcessDiscovery {
                 continue
             }
 
+            if let antigravitySurface = antigravityProcessSurface(command: process.command) {
+                let claimKey = "antigravity:\(antigravitySurface.rawValue):\(process.pid)"
+                guard claimedKeys.insert(claimKey).inserted else {
+                    continue
+                }
+
+                switch antigravitySurface {
+                case .desktop:
+                    snapshots.append(ProcessSnapshot(
+                        tool: .antigravity,
+                        sessionID: nil,
+                        workingDirectory: nil,
+                        terminalTTY: nil,
+                        terminalApp: AntigravityRuntime.desktopAppName
+                    ))
+                case .ide:
+                    snapshots.append(ProcessSnapshot(
+                        tool: .antigravity,
+                        sessionID: nil,
+                        workingDirectory: nil,
+                        terminalTTY: nil,
+                        terminalApp: AntigravityRuntime.ideAppName
+                    ))
+                case .cli:
+                    let lsofOutput = lsofOutput(pid: process.pid)
+                    snapshots.append(ProcessSnapshot(
+                        tool: .antigravity,
+                        sessionID: nil,
+                        workingDirectory: lsofOutput.flatMap(workingDirectory(from:)),
+                        terminalTTY: process.terminalTTY,
+                        terminalApp: terminalApp(for: process, processesByPID: processesByPID)
+                    ))
+                }
+                continue
+            }
+
             if isGrokProcess(command: process.command) {
                 let claimKey = "grok:\(process.pid)"
                 guard claimedKeys.insert(claimKey).inserted else {
@@ -225,6 +269,42 @@ struct ActiveAgentProcessDiscovery {
                 let lsofOutput = lsofOutput(pid: process.pid)
                 snapshots.append(ProcessSnapshot(
                     tool: .grokBuild,
+                    sessionID: nil,
+                    workingDirectory: lsofOutput.flatMap(workingDirectory(from:)),
+                    terminalTTY: process.terminalTTY,
+                    terminalApp: terminalApp(for: process, processesByPID: processesByPID)
+                ))
+                continue
+            }
+
+            if isZcodeProcess(command: process.command) {
+                // One snapshot for the whole app: every ZCode session lives in
+                // the same Electron process, so per-session liveness is
+                // hook-driven (same fallback shape as Kimi).
+                let claimKey = "zcode:\(process.pid)"
+                guard claimedKeys.insert(claimKey).inserted else {
+                    continue
+                }
+
+                snapshots.append(ProcessSnapshot(
+                    tool: .zcode,
+                    sessionID: nil,
+                    workingDirectory: nil,
+                    terminalTTY: nil,
+                    terminalApp: terminalApp(for: process, processesByPID: processesByPID)
+                ))
+                continue
+            }
+
+            if isHermesProcess(command: process.command) {
+                let claimKey = "hermes:\(process.pid)"
+                guard claimedKeys.insert(claimKey).inserted else {
+                    continue
+                }
+
+                let lsofOutput = lsofOutput(pid: process.pid)
+                snapshots.append(ProcessSnapshot(
+                    tool: .hermes,
                     sessionID: nil,
                     workingDirectory: lsofOutput.flatMap(workingDirectory(from:)),
                     terminalTTY: process.terminalTTY,
@@ -510,6 +590,11 @@ struct ActiveAgentProcessDiscovery {
             return "cmux"
         }
 
+        // Rex shells are children of the Rex Server process, not Rex.app.
+        if lowered.contains("/rex server.app/contents/macos/rex") {
+            return "Rex"
+        }
+
         if lowered.contains("/ghostty.app/contents/macos/ghostty") || lowered.hasSuffix("/ghostty") {
             return "Ghostty"
         }
@@ -541,6 +626,12 @@ struct ActiveAgentProcessDiscovery {
         // VS Code family — check forks BEFORE plain VS Code so fork apps that
         // retain the upstream "Code Helper" naming inside their Electron
         // framework aren't misidentified as VS Code (#415).
+        if lowered.contains("/antigravity ide.app/") {
+            return AntigravityRuntime.ideAppName
+        }
+        if lowered.contains("/antigravity.app/") {
+            return AntigravityRuntime.desktopAppName
+        }
         if lowered.contains("/cursor.app/") {
             return "Cursor"
         }
@@ -564,6 +655,9 @@ struct ActiveAgentProcessDiscovery {
         }
         if lowered.contains("/qoder.app/") {
             return "Qoder"
+        }
+        if lowered.contains("/zcode.app/contents/macos/zcode") {
+            return "ZCode"
         }
         if lowered.contains("/codebuddy.app/") {
             return "CodeBuddy"
@@ -786,6 +880,50 @@ struct ActiveAgentProcessDiscovery {
         return false
     }
 
+    /// Matches Antigravity Desktop App, Antigravity IDE, and Antigravity CLI (`agy`)
+    /// executables strictly so unrelated scripts whose arguments mention
+    /// `~/.gemini/antigravity/...` or names like `vagy`/`agyx`/`agy.py` do not match.
+    private func antigravityProcessSurface(command: String) -> AntigravitySurface? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lowered = trimmed.lowercased()
+
+        if lowered.contains("/antigravity ide.app/contents/macos/")
+            && !lowered.contains(" helper") {
+            return .ide
+        }
+        if lowered.contains("/antigravity.app/contents/macos/antigravity")
+            && !lowered.contains(" helper") {
+            return .desktop
+        }
+        if let firstToken = lowered.split(separator: " ").first.map(String.init) {
+            let binaryName = (firstToken as NSString).lastPathComponent
+            if binaryName == "agy", firstToken == "agy" || firstToken.hasSuffix("/agy") {
+                return .cli
+            }
+            if binaryName == "language_server" {
+                let tokens = lowered.split(separator: " ").map(String.init)
+                for (index, token) in tokens.enumerated() {
+                    let value: String?
+                    if token == "--app_data_dir", tokens.indices.contains(index + 1) {
+                        value = tokens[index + 1]
+                    } else if token.hasPrefix("--app_data_dir=") {
+                        value = String(token.dropFirst("--app_data_dir=".count))
+                    } else {
+                        value = nil
+                    }
+                    switch value {
+                    case "antigravity-cli": return .cli
+                    case "antigravity-ide": return .ide
+                    case "antigravity": return .desktop
+                    default: break
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     private func isGeminiProcess(command: String) -> Bool {
         let lowered = command.lowercased()
         guard let firstToken = lowered.split(separator: " ").first.map(String.init) else {
@@ -831,6 +969,47 @@ struct ActiveAgentProcessDiscovery {
         }
 
         return firstToken == "grok" || firstToken.hasSuffix("/grok")
+    }
+
+    /// Matches ZCode sessions. ZCode is an Electron desktop app: all sessions
+    /// run inside one app process whose command embeds the agent engine at
+    /// `…/ZCode.app/Contents/Resources/glm/zcode.cjs`. The Electron helper
+    /// processes share the framework naming and are matched by the same
+    /// bundle-path substring.
+    private func isZcodeProcess(command: String) -> Bool {
+        let lowered = command.lowercased()
+        return lowered.contains("/zcode.app/contents/resources/glm/zcode.cjs")
+            || (lowered.hasSuffix("/zcode") && lowered.contains("/zcode.app/contents/macos/"))
+    }
+
+    /// Matches the Hermes Agent gateway (`python -m tui_gateway.entry`) and the
+    /// Hermes TUI process (`node .../ui-tui/dist/entry.js`). Both run TTY-less
+    /// under iTerm2/Terminal, and ps/lsof cannot recover Hermes' session ID,
+    /// so the snapshot only anchors liveness — session identity comes from
+    /// the hook channel.
+    private func isHermesProcess(command: String) -> Bool {
+        let lowered = command.lowercased()
+        let tokens = lowered.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let executable = tokens.first else {
+            return false
+        }
+        let executableName = (executable as NSString).lastPathComponent
+
+        // The gateway runs as `python|python3[.x] -m tui_gateway.entry`; a bare
+        // substring match would also admit unrelated commands such as
+        // `grep tui_gateway.entry file`, which then keep sessions alive.
+        if executableName == "python" || executableName.hasPrefix("python3") {
+            for index in tokens.indices.dropLast()
+            where tokens[index] == "-m" && tokens[index + 1] == "tui_gateway.entry" {
+                return true
+            }
+            return false
+        }
+
+        guard lowered.contains("/ui-tui/dist/entry.js") else {
+            return false
+        }
+        return executableName == "node"
     }
 
     private func piAgentVariant(command: String) -> PiAgentVariant? {
@@ -978,7 +1157,8 @@ struct ActiveAgentProcessDiscovery {
         }
 
         // Find the terminal app hosting the tmux client connected to this pane
-        guard let hostTerminalApp = findTmuxClientTerminal(tmuxPath: tmuxPath, socketPath: socketPath, processesByPID: processesByPID) else {
+        let sessionName = tmuxTarget.split(separator: ":").first.map(String.init)
+        guard let hostTerminalApp = findTmuxClientTerminal(tmuxPath: tmuxPath, socketPath: socketPath, processesByPID: processesByPID, sessionName: sessionName) else {
             return nil
         }
 
@@ -1016,11 +1196,19 @@ struct ActiveAgentProcessDiscovery {
     private func findTmuxClientTerminal(
         tmuxPath: String,
         socketPath: String?,
-        processesByPID: [String: RunningProcess]
+        processesByPID: [String: RunningProcess],
+        sessionName: String? = nil
     ) -> String? {
+        // When we know the session, filter clients to that session — there may
+        // be multiple tmux clients from different host terminals attached to
+        // different sessions, and picking the wrong one resolves the wrong
+        // terminal app.
         var args: [String] = ["list-clients", "-F", "#{client_tty}"]
+        if let sessionName {
+            args = ["list-clients", "-t", sessionName, "-F", "#{client_tty}"]
+        }
 
-        if let socketPath = socketPath {
+        if let socketPath {
             args = ["-S", socketPath] + args
         }
 

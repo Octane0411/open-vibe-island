@@ -89,8 +89,10 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
     case processOpenCodeHook(OpenCodeHookPayload)
     case processCursorHook(CursorHookPayload)
     case processGeminiHook(GeminiHookPayload)
+    case processAntigravityHook(AntigravityHookPayload)
     case processGrokHook(GrokHookPayload)
     case processPiHook(PiHookPayload)
+    case processHermesHook(HermesHookPayload)
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -104,8 +106,10 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
         case openCodeHook
         case cursorHook
         case geminiHook
+        case antigravityHook
         case grokHook
         case piHook
+        case hermesHook
     }
 
     private enum CommandType: String, Codable {
@@ -118,8 +122,10 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
         case processOpenCodeHook
         case processCursorHook
         case processGeminiHook
+        case processAntigravityHook
         case processGrokHook
         case processPiHook
+        case processHermesHook
     }
 
     public init(from decoder: any Decoder) throws {
@@ -154,10 +160,14 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
             self = .processCursorHook(try container.decode(CursorHookPayload.self, forKey: .cursorHook))
         case .processGeminiHook:
             self = .processGeminiHook(try container.decode(GeminiHookPayload.self, forKey: .geminiHook))
+        case .processAntigravityHook:
+            self = .processAntigravityHook(try container.decode(AntigravityHookPayload.self, forKey: .antigravityHook))
         case .processGrokHook:
             self = .processGrokHook(try container.decode(GrokHookPayload.self, forKey: .grokHook))
         case .processPiHook:
             self = .processPiHook(try container.decode(PiHookPayload.self, forKey: .piHook))
+        case .processHermesHook:
+            self = .processHermesHook(try container.decode(HermesHookPayload.self, forKey: .hermesHook))
         }
     }
 
@@ -195,12 +205,18 @@ public enum BridgeCommand: Equatable, Codable, Sendable {
         case let .processGeminiHook(payload):
             try container.encode(CommandType.processGeminiHook, forKey: .type)
             try container.encode(payload, forKey: .geminiHook)
+        case let .processAntigravityHook(payload):
+            try container.encode(CommandType.processAntigravityHook, forKey: .type)
+            try container.encode(payload, forKey: .antigravityHook)
         case let .processGrokHook(payload):
             try container.encode(CommandType.processGrokHook, forKey: .type)
             try container.encode(payload, forKey: .grokHook)
         case let .processPiHook(payload):
             try container.encode(CommandType.processPiHook, forKey: .type)
             try container.encode(payload, forKey: .piHook)
+        case let .processHermesHook(payload):
+            try container.encode(CommandType.processHermesHook, forKey: .type)
+            try container.encode(payload, forKey: .hermesHook)
         }
     }
 }
@@ -334,15 +350,26 @@ public enum BridgeCodec {
         return data
     }
 
-    public static func decodeLines(from buffer: inout Data) throws -> [BridgeEnvelope] {
+    /// Decodes every complete newline-delimited envelope in `buffer`, leaving any
+    /// trailing partial line buffered for the next call.
+    ///
+    /// `scanCursor` pairs with `buffer` across calls: it records how many leading
+    /// bytes have already been scanned without finding a newline. Resuming there
+    /// keeps a large line that arrives as many small reads linear; restarting from
+    /// the front on every call was O(n²) and burned seconds of CPU per multi-megabyte
+    /// payload. Callers must reset the cursor to zero whenever they clear `buffer`.
+    public static func decodeLines(from buffer: inout Data, scanCursor: inout Int) throws -> [BridgeEnvelope] {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
 
         var messages: [BridgeEnvelope] = []
 
-        while let newlineIndex = buffer.firstIndex(of: newline) {
+        while let newlineIndex = firstNewline(in: buffer, scanCursor: &scanCursor) {
             let line = buffer.prefix(upTo: newlineIndex)
             buffer.removeSubrange(...newlineIndex)
+
+            // Bytes past the consumed newline have not been scanned yet.
+            scanCursor = 0
 
             guard !line.isEmpty else {
                 continue
@@ -357,6 +384,18 @@ public enum BridgeCodec {
         }
 
         return messages
+    }
+
+    private static func firstNewline(in buffer: Data, scanCursor: inout Int) -> Data.Index? {
+        let scannedByteCount = min(max(scanCursor, 0), buffer.count)
+        let searchStart = buffer.index(buffer.startIndex, offsetBy: scannedByteCount)
+
+        guard let newlineIndex = buffer[searchStart...].firstIndex(of: newline) else {
+            scanCursor = buffer.count
+            return nil
+        }
+
+        return newlineIndex
     }
 }
 
