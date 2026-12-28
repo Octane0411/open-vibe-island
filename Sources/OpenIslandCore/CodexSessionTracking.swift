@@ -879,14 +879,17 @@ public enum CodexRolloutReducer {
         let newSummary = newSnapshot.summary ?? oldSummary ?? "Codex updated the current turn."
         let identifiedNewTurn = newSnapshot.turnID != nil && newSnapshot.turnStartedAt != nil
             && (oldSnapshot?.turnID != newSnapshot.turnID || oldSnapshot?.turnStartedAt == nil)
+        let anonymousNewTurn = newSnapshot.turnID == nil && newSnapshot.turnStartedAt != nil
+            && oldSnapshot?.turnStartedAt != newSnapshot.turnStartedAt
+        let hasNewBoundary = identifiedNewTurn || anonymousNewTurn
 
         if newSnapshot.isCompleted {
             if !oldCompleted || oldSummary != newSummary || oldInterrupted != newSnapshot.isInterrupted
-                || oldSnapshot?.turnID != newSnapshot.turnID || identifiedNewTurn
+                || oldSnapshot?.turnID != newSnapshot.turnID || hasNewBoundary
                 || oldSnapshot?.turnCompletedAt != newSnapshot.turnCompletedAt {
                 // A poll can fold the entire next turn into its final snapshot.
                 // Establish its identity before the completion reaches consumers.
-                if identifiedNewTurn {
+                if hasNewBoundary {
                     events.append(.activityUpdated(SessionActivityUpdated(
                         sessionID: sessionID, summary: "Codex started a new turn.", phase: .running,
                         timestamp: timestamp, codexTurnID: newSnapshot.turnID, startsNewTurn: true,
@@ -906,7 +909,7 @@ public enum CodexRolloutReducer {
                     )
                 )
             }
-        } else if oldSummary != newSummary || oldPhase != newSnapshot.phase || oldSnapshot?.turnID != newSnapshot.turnID || identifiedNewTurn {
+        } else if oldSummary != newSummary || oldPhase != newSnapshot.phase || oldSnapshot?.turnID != newSnapshot.turnID || hasNewBoundary {
             events.append(
                 .activityUpdated(
                     SessionActivityUpdated(
@@ -915,7 +918,7 @@ public enum CodexRolloutReducer {
                         phase: newSnapshot.phase,
                         timestamp: timestamp,
                         codexTurnID: newSnapshot.turnID,
-                        startsNewTurn: identifiedNewTurn || (newSnapshot.turnID == nil && oldCompleted),
+                        startsNewTurn: hasNewBoundary || (newSnapshot.turnID == nil && oldCompleted),
                         codexTurnStartedAt: newSnapshot.turnStartedAt
                     )
                 )
@@ -1282,7 +1285,7 @@ public enum CodexRolloutReducer {
     ) {
         if snapshot.isCompleted {
             snapshot.turnID = nil
-            snapshot.turnStartedAt = nil
+            snapshot.turnStartedAt = timestamp
         }
         snapshot.initialUserPrompt = snapshot.initialUserPrompt ?? message
         snapshot.lastUserPrompt = message

@@ -3,6 +3,49 @@ import Testing
 @testable import OpenIslandCore
 
 struct CodexSessionTrackingTests {
+    @Test(arguments: ["task_started", "user_message"], [false, true])
+    func anonymousBoundarySurvivesCompletionAndStartInOnePoll(kind: String, identifiedPreviousTurn: Bool) throws {
+        for completesNewTurn in [false, true] {
+            let start = Date(timeIntervalSince1970: 1_793_581_200)
+            let previousID = identifiedPreviousTurn ? "A" : nil
+            var snapshot = CodexRolloutSnapshot(summary: "Prompt: Same", phase: .running, updatedAt: start,
+                turnID: previousID, turnStartedAt: start)
+            let previous = snapshot
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:01Z", type: "event_msg",
+                payload: ["type": "task_complete", "last_agent_message": "Prompt: Same"]), to: &snapshot)
+            CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:02Z", type: "event_msg",
+                payload: ["type": kind, "message": "Same"]), to: &snapshot)
+            if completesNewTurn {
+                CodexRolloutReducer.apply(line: rolloutLine(timestamp: "2026-11-02T01:00:03Z", type: "event_msg",
+                    payload: ["type": "task_complete", "last_agent_message": "B done"]), to: &snapshot)
+            }
+            var session = AgentSession(id: "anonymous-fold", title: "Codex", tool: .codex,
+                phase: .completed, summary: "A done", updatedAt: start.addingTimeInterval(1))
+            session.completionEvidence = SessionCompletionEvidence(activity: nil, codexTurnID: previousID,
+                codexTurnStartedAt: start, codexTurnCompletedAt: start.addingTimeInterval(1))
+            var state = SessionState(sessions: [session])
+            var boundary: SessionActivityUpdated?
+            for event in CodexRolloutReducer.events(from: previous, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/anonymous-fold") {
+                #expect(state.accepts(event))
+                if case let .activityUpdated(payload) = event {
+                    boundary = payload
+                    #expect(payload.startsNewTurn == true)
+                    #expect(state.acceptsRolloutActivity(payload))
+                }
+                state.apply(event)
+            }
+            #expect(state.session(id: session.id)?.phase == (completesNewTurn ? .completed : .running))
+            #expect(state.session(id: session.id)?.completionEvidence?.codexTurnID == nil)
+            #expect(state.session(id: session.id)?.completionEvidence?.codexTurnStartedAt == start.addingTimeInterval(2).timeIntervalSince1970)
+            #expect(CodexRolloutReducer.events(from: snapshot, to: snapshot, sessionID: session.id, transcriptPath: "/tmp/anonymous-fold").isEmpty)
+            if completesNewTurn {
+                var duplicate = try #require(boundary)
+                duplicate.timestamp = start.addingTimeInterval(4)
+                #expect(!state.acceptsRolloutActivity(duplicate))
+            }
+        }
+    }
+
     @Test(arguments: ["task_complete", "turn_aborted", "agent_message", "token_count"])
     func trailingRecordsPreserveProductionCompletionTime(kind: String) throws {
         let start = Date(timeIntervalSince1970: 1_793_581_200)

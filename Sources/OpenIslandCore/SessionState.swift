@@ -178,6 +178,12 @@ public struct SessionState: Equatable, Sendable {
         guard payload.phase == .running, let session = sessionsByID[payload.sessionID],
               session.phase == .completed else { return true }
         guard payload.startsNewTurn == true else { return false }
+        if let startedAt = payload.codexTurnStartedAt, startedAt > (session.lastCompletionAt ?? .distantPast) { return true }
+        if payload.codexTurnID == nil, session.completionEvidence?.codexTurnID == nil,
+           let startedAt = payload.codexTurnStartedAt,
+           startedAt.timeIntervalSince1970 == session.completionEvidence?.codexTurnStartedAt {
+            return (session.lastActivityAt ?? .distantPast) > (session.lastCompletionAt ?? .distantPast)
+        }
         guard let turnID = payload.codexTurnID,
               turnID == session.completionEvidence?.codexTurnID else { return true }
         if session.completionEvidence?.codexTurnIdentityOnly == true { return true }
@@ -393,8 +399,7 @@ public struct SessionState: Equatable, Sendable {
             if !preservesActionableState {
                 if payload.phase == .completed {
                     session.lastCompletionAt = payload.timestamp
-                    if let turnID = payload.codexTurnID, turnID == session.completionEvidence?.codexTurnID,
-                       session.completionEvidence?.codexTurnIdentityOnly == true {
+                    if payload.resolvedRequestID == nil, session.completionEvidence?.codexTurnIdentityOnly == true {
                         session.completionEvidence?.codexTurnIdentityOnly = false
                     }
                 }
@@ -653,6 +658,9 @@ public struct SessionState: Equatable, Sendable {
                 // cannot supply that turn's production-time activity anchor.
                 evidence = SessionCompletionEvidence(activity: nil, codexTurnID: turnID, codexTurnStartedAt: startsNewTurn ? timestamp : nil)
             }
+            if startsNewTurn, turnID != nil {
+                evidence.codexTurnStartedAt = min(evidence.codexTurnStartedAt ?? .infinity, timestamp.timeIntervalSince1970)
+            }
         } else {
             let matchesTurn = turnID != nil && turnID == evidence.codexTurnID
             // A request can belong to the next turn before its boundary arrives.
@@ -680,7 +688,8 @@ public struct SessionState: Equatable, Sendable {
             // before its boundary. Keep that activity while recording identity.
             evidence.activity = max(evidence.activity ?? -.infinity, activityTime)
             if startsNewTurn || turnID != nil {
-                if evidence.codexTurnID != turnID {
+                if evidence.codexTurnID != turnID
+                    || (startsNewTurn && turnID == nil && evidence.codexTurnStartedAt != activityTime) {
                     evidence.codexTurnStartedAt = nil
                     evidence.codexTurnCompletedAt = nil
                     evidence.codexTurnActivityAt = nil
