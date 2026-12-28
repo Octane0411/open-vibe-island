@@ -28,8 +28,9 @@ attachment, process-alive, and missed-process decisions.
 Replayed events do not trigger attachment or process-alive marking in app
 monitoring. Accepted events still update session state, and live bridge events
 retain their monitoring updates. Replayed starts preserve existing attachment,
-process-alive values and polling counters. Replaying a start keeps the maximum of
-the existing display timestamp and the event timestamp, preserving list ordering.
+process-alive values and polling counters. Replayed starts, activity, requests and
+resolutions keep the maximum of the existing display timestamp and the event
+timestamp, preserving list ordering without changing live delivery behavior.
 A waiting request observed after the retained start keeps its controls, summary,
 phase, and actionable timestamp even when it is a status placeholder that does
 not advance lifecycle clocks.
@@ -201,9 +202,15 @@ On app-server attachment, the coordinator reads the latest turn summary and
 restores its identity for existing sessions without replacing their controls or
 inventing a production timestamp. Startup notifications wait until this identity
 sync finishes, then apply in arrival order with their original receipt times.
-Buffering has one five-second monotonic deadline across the synchronization.
-Expiry releases observations through normal admission and invalidates late
-identity results. Optional reads and their legacy fallback share that deadline.
+Buffering for known sessions has one five-second monotonic deadline across the
+synchronization. Expiry releases those observations through normal admission and
+invalidates late identity results. Optional reads and their legacy fallback share
+that deadline. Observations for sessions not yet created remain grouped by thread
+until listing supplies their snapshots. Those snapshots retain the synchronization
+start time, so later waiting and completion observations can still apply. Listing
+completion discards observations for absent or ephemeral threads. Startup queues
+share a 1,024-event limit; overflow closes the connection and schedules the normal
+bounded retry instead of continuing from a partially discarded observation stream.
 Queued destructive observations retain the request UUID seen on arrival and
 cannot clear a different hook request installed while they waited, even when
 that request carries an earlier issue timestamp.

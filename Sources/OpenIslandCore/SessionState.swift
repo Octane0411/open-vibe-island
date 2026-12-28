@@ -362,7 +362,7 @@ public struct SessionState: Equatable, Sendable {
                 session.processNotSeenCount = previous?.processNotSeenCount ?? 0
                 if let previous {
                     session.updatedAt = max(previous.updatedAt, payload.timestamp)
-                    if let metadataAt = previous.codexMetadataUpdatedAt, metadataAt > payload.timestamp {
+                    if let metadataAt = previous.codexMetadataUpdatedAt, metadataAt >= payload.timestamp {
                         session.codexMetadata = previous.codexMetadata
                         session.codexMetadataUpdatedAt = metadataAt
                     }
@@ -396,9 +396,6 @@ public struct SessionState: Equatable, Sendable {
             guard var session = sessionsByID[payload.sessionID] else {
                 return
             }
-            let preservesPlaceholderDisplay = event.isReplay && payload.resolvedRequestID != nil
-                && session.actionableRequestIsStatusPlaceholder
-
             let keepsPendingApproval = payload.phase == .running
                 && session.phase == .waitingForApproval
                 && session.permissionRequest != nil
@@ -423,7 +420,7 @@ public struct SessionState: Equatable, Sendable {
             if let metadata = payload.antigravityMetadata {
                 session.antigravityMetadata = metadata.preserving(session.antigravityMetadata)
             }
-            session.updatedAt = preservesPlaceholderDisplay ? max(session.updatedAt, payload.timestamp) : payload.timestamp
+            session.updatedAt = event.isReplay ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if !preservesActionableState {
                 if payload.phase == .completed {
                     session.lastCompletionAt = payload.timestamp
@@ -445,7 +442,7 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = payload.request
             session.questionPrompt = nil
             session.actionableRequestAt = payload.timestamp
-            session.updatedAt = payload.request.isStatusPlaceholder == true ? max(session.updatedAt, payload.timestamp) : payload.timestamp
+            session.updatedAt = event.isReplay || payload.request.isStatusPlaceholder == true ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if payload.request.isStatusPlaceholder != true {
                 session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             }
@@ -461,7 +458,7 @@ public struct SessionState: Equatable, Sendable {
             session.questionPrompt = payload.prompt
             session.permissionRequest = nil
             session.actionableRequestAt = payload.timestamp
-            session.updatedAt = payload.prompt.isStatusPlaceholder == true ? max(session.updatedAt, payload.timestamp) : payload.timestamp
+            session.updatedAt = event.isReplay || payload.prompt.isStatusPlaceholder == true ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             if payload.prompt.isStatusPlaceholder != true {
                 session.lastActivityAt = max(session.lastActivityAt ?? .distantPast, payload.timestamp)
             }
@@ -617,7 +614,7 @@ public struct SessionState: Equatable, Sendable {
             session.permissionRequest = nil
             session.questionPrompt = nil
             session.actionableRequestAt = nil
-            session.updatedAt = wasStatusPlaceholder ? max(session.updatedAt, payload.timestamp) : payload.timestamp
+            session.updatedAt = event.isReplay || wasStatusPlaceholder ? max(session.updatedAt, payload.timestamp) : payload.timestamp
             // Replacing a receipt-timed placeholder is not new agent activity.
             // Actual hook cleanup and resumed activity retain their own clocks.
             if !resolvesOwnPlaceholder { session.lastActivityAt = payload.timestamp }

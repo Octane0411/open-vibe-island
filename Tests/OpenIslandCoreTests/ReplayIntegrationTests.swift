@@ -3,6 +3,73 @@ import Testing
 @testable import OpenIslandCore
 
 struct ReplayIntegrationTests {
+    @Test(arguments: ["permission", "question", "resolution"], [false, true])
+    func replayActionsPreserveNewerMetadataDisplay(kind: String, isReplay: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "action-clock", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        let request = PermissionRequest(title: "Approve", summary: "Tool", affectedPath: "")
+        if kind == "resolution" {
+            state.apply(.permissionRequested(PermissionRequested(sessionID: "action-clock", request: request, timestamp: start.addingTimeInterval(1))))
+        }
+        state.apply(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "action-clock",
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "New display"), timestamp: start.addingTimeInterval(5))))
+        let event: AgentEvent
+        switch kind {
+        case "permission": event = .permissionRequested(PermissionRequested(sessionID: "action-clock", request: request, timestamp: start.addingTimeInterval(3)))
+        case "question": event = .questionAsked(QuestionAsked(sessionID: "action-clock", prompt: QuestionPrompt(title: "Choose", options: []), timestamp: start.addingTimeInterval(3)))
+        default: event = .actionableStateResolved(ActionableStateResolved(sessionID: "action-clock", summary: "Resolved", timestamp: start.addingTimeInterval(3), resolvedRequestID: request.id))
+        }
+        #expect(state.accepts(isReplay ? .replayed(event) : event))
+        state.apply(isReplay ? .replayed(event) : event)
+        #expect(state.session(id: "action-clock")?.updatedAt == start.addingTimeInterval(isReplay ? 5 : 3))
+        #expect(state.session(id: "action-clock")?.lastActivityAt == start.addingTimeInterval(3))
+        #expect(state.session(id: "action-clock")?.codexMetadata?.lastAssistantMessage == "New display")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func replayActivityPreservesDisplayOrder(isQuestion: Bool, isReplay: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        var state = SessionState(sessions: [AgentSession(id: "waiting", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        state.apply(isQuestion
+            ? .questionAsked(QuestionAsked(sessionID: "waiting", prompt: QuestionPrompt(title: "Choose", options: [], isStatusPlaceholder: true), timestamp: start.addingTimeInterval(5)))
+            : .permissionRequested(PermissionRequested(sessionID: "waiting", request: PermissionRequest(title: "Approve", summary: "Waiting", affectedPath: "", isStatusPlaceholder: true), timestamp: start.addingTimeInterval(5))))
+        let waiting = try #require(state.session(id: "waiting"))
+        var other = waiting
+        other.id = "other"
+        other.updatedAt = start.addingTimeInterval(4)
+        state = SessionState(sessions: [waiting, other])
+        let activity = AgentEvent.activityUpdated(SessionActivityUpdated(sessionID: "waiting", summary: "Running", phase: .running, timestamp: start.addingTimeInterval(3)))
+        #expect(state.accepts(isReplay ? .replayed(activity) : activity))
+        state.apply(isReplay ? .replayed(activity) : activity)
+        #expect(state.session(id: "waiting")?.updatedAt == start.addingTimeInterval(isReplay ? 5 : 3))
+        #expect(state.session(id: "waiting")?.actionableRequestID == waiting.actionableRequestID)
+        #expect(state.session(id: "waiting")?.lastActivityAt == waiting.lastActivityAt)
+        #expect(state.activeActionableSession?.id == (isReplay ? "waiting" : "other"))
+    }
+
+    @Test(arguments: [false, true])
+    func replayedStartPreservesEqualClockMetadata(cleared: Bool) throws {
+        let start = Date(timeIntervalSince1970: 10_000)
+        let newest = cleared ? CodexSessionMetadata() : CodexSessionMetadata(lastAssistantMessage: "B")
+        var state = SessionState(sessions: [AgentSession(id: "start-metadata", title: "Codex", tool: .codex,
+            phase: .running, summary: "Working", updatedAt: start)])
+        state.apply(.sessionMetadataUpdated(SessionMetadataUpdated(sessionID: "start-metadata",
+            codexMetadata: newest, timestamp: start.addingTimeInterval(2))))
+        let retained = state.session(id: "start-metadata")?.codexMetadata
+        if cleared { #expect(retained == nil) }
+        state.apply(.replayed(.sessionStarted(SessionStarted(sessionID: "start-metadata", title: "Codex", tool: .codex,
+            summary: "Old snapshot", timestamp: start.addingTimeInterval(2),
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "A")))))
+        #expect(state.session(id: "start-metadata")?.codexMetadata == retained)
+        #expect(state.session(id: "start-metadata")?.codexMetadataUpdatedAt == start.addingTimeInterval(2))
+        state.apply(.replayed(.sessionStarted(SessionStarted(sessionID: "start-metadata", title: "Codex", tool: .codex,
+            summary: "New snapshot", timestamp: start.addingTimeInterval(3),
+            codexMetadata: CodexSessionMetadata(lastAssistantMessage: "C")))))
+        #expect(state.session(id: "start-metadata")?.codexMetadata?.lastAssistantMessage == "C")
+    }
+
     @Test(arguments: [false, true])
     func replayCannotRestoreSupersededEqualClock(cleared: Bool) throws {
         let start = Date(timeIntervalSince1970: 10_000)
