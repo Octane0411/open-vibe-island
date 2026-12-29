@@ -113,15 +113,21 @@ struct BridgeSlowClientTests {
             try sendPrompt(to: socketURL, session: "partial-reader", tag: "[hook-\(index)]", size: 20_000)
         }
 
+        // Everything the server has got into the socket so far. The socket is
+        // full, so this cannot grow until the client reads.
+        let deliveredBeforeReading = stalled.bytesRead + stalled.bytesWaiting()
+
         // Makes its socket writable again, with far less room than the
-        // backlog needs, then reads nothing more. The server is now writing
-        // from the queue, and must not wait there either.
+        // backlog needs, then reads nothing more.
         for _ in 0..<4 {
             _ = try stalled.readChunk(maxBytes: 2_048)
         }
-        // Give the server a moment to act on the writable socket. A server
-        // that waits there is stuck by the time the next hooks arrive.
-        usleep(50_000)
+
+        // Wait until the server has written more. No hook ran in between, and
+        // a client with a backlog is only written to from its queue, so the
+        // server is now writing from the queue. A server that waits there is
+        // stuck, and the hooks below get no reply.
+        #expect(eventually { stalled.bytesRead + stalled.bytesWaiting() > deliveredBeforeReading })
 
         for index in 0..<3 {
             try sendPrompt(to: socketURL, session: "partial-reader-after", tag: "[after-\(index)]")
@@ -723,6 +729,8 @@ private let ioTimeout: TimeInterval = 10
 /// `ioTimeout` instead of blocking for good.
 private final class RawClient: @unchecked Sendable {
     let fileDescriptor: Int32
+    /// Bytes taken from the socket so far.
+    private(set) var bytesRead = 0
     private var buffer = Data()
     private var scanCursor = 0
     private let closeLock = NSLock()
@@ -788,6 +796,7 @@ private final class RawClient: @unchecked Sendable {
             let count = Darwin.read(fileDescriptor, &bytes, bytes.count)
             let code = errno
             if count > 0 {
+                bytesRead += count
                 buffer.append(bytes, count: count)
                 return try BridgeCodec.decodeLines(from: &buffer, scanCursor: &scanCursor)
             }
@@ -798,6 +807,16 @@ private final class RawClient: @unchecked Sendable {
                 throw BridgeTransportError.systemCallFailed("read", code)
             }
         }
+    }
+
+    /// Bytes the server has written that this client has not taken yet.
+    func bytesWaiting() -> Int {
+        var count: Int32 = 0
+        var length = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fileDescriptor, SOL_SOCKET, SO_NREAD, &count, &length) != -1 else {
+            return 0
+        }
+        return Int(count)
     }
 
     /// Reads until an envelope that `isLast` accepts has arrived. Returns
