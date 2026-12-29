@@ -32,10 +32,13 @@ def socket_path():
 # Terminal inference (environment-only; no AppleScript on remote)
 # ---------------------------------------------------------------------------
 
-def infer_terminal_app(env):
+def infer_terminal_app(env, source):
     # T3 Code agents have no terminal; a T3 server started from a shell can
     # still carry that terminal's variables, so check T3 first.
-    if (env.get("T3CODE_THREAD_ID") or env.get("CLAUDE_CODE_ENTRYPOINT") == "t3-code"
+    # The entrypoint describes Claude Code only: another agent started from a
+    # Claude session can inherit it.
+    if (env.get("T3CODE_THREAD_ID")
+            or (source == "claude" and env.get("CLAUDE_CODE_ENTRYPOINT") == "t3-code")
             or (env.get("__CFBundleIdentifier") or "").lower() == "com.t3tools.t3code"):
         return "T3 Code"
     if env.get("ITERM_SESSION_ID") or env.get("LC_TERMINAL") == "iTerm2":
@@ -101,10 +104,10 @@ def current_tty():
 # Runtime context enrichment
 # ---------------------------------------------------------------------------
 
-def enrich_payload(payload, env):
+def enrich_payload(payload, env, source):
     """Fill in terminal_app / terminal_tty / terminal_session_id from env."""
     if not payload.get("terminal_app"):
-        app = infer_terminal_app(env)
+        app = infer_terminal_app(env, source)
         if app:
             payload["terminal_app"] = app
 
@@ -258,7 +261,7 @@ def main():
         env = os.environ
 
         # Enrich with runtime context
-        payload = enrich_payload(payload, env)
+        payload = enrich_payload(payload, env, source)
 
         # Mark as remote so the UI can distinguish SSH sessions.
         payload["remote"] = True
