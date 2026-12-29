@@ -3,13 +3,66 @@ import Darwin
 import Foundation
 
 public final class BridgeServer: @unchecked Sendable {
+    /// Bytes waiting to be written to one client, in the order they were sent.
+    /// Holds encoded frames only; it never looks inside them.
+    private struct OutputQueue {
+        private var frames: [Data] = []
+        private var head = 0
+        private var headOffset = 0
+        private(set) var byteCount = 0
+
+        var isEmpty: Bool { head == frames.count }
+
+        mutating func append(_ frame: Data) {
+            frames.append(frame)
+            byteCount += frame.count
+        }
+
+        /// The unwritten part of the oldest frame, at most `limit` bytes.
+        func nextChunk(limit: Int) -> Data? {
+            guard !isEmpty else { return nil }
+            let frame = frames[head]
+            let start = frame.startIndex + headOffset
+            return frame[start..<min(frame.endIndex, start + limit)]
+        }
+
+        mutating func consume(_ count: Int) {
+            headOffset += count
+            byteCount -= count
+            guard headOffset == frames[head].count else { return }
+
+            // The frame is written. Free its bytes now, and drop the emptied
+            // slots once they are at least half the array, so a long backlog
+            // is not shifted on every frame.
+            frames[head] = Data()
+            head += 1
+            headOffset = 0
+            if isEmpty {
+                frames.removeAll(keepingCapacity: false)
+                head = 0
+            } else if head >= 64, head >= frames.count - head {
+                frames.removeFirst(head)
+                head = 0
+            }
+        }
+    }
+
     private struct ClientConnection {
         let id: UUID
         let fileDescriptor: Int32
         let readSource: DispatchSourceRead
+        /// Entered once per dispatch source on this descriptor and left by each
+        /// source's cancel handler, so the descriptor closes only after all of
+        /// them are done with it.
+        let sourceGroup: DispatchGroup
         var role: BridgeClientRole?
         var buffer = Data()
         var scanCursor = 0
+        var output = OutputQueue()
+        /// Present only while `output` has bytes the socket would not take.
+        var writeSource: DispatchSourceWrite?
+        /// The client finished sending. It is removed once `output` is empty.
+        var hasReadEOF = false
     }
 
     private struct PendingApproval {
@@ -104,16 +157,32 @@ public final class BridgeServer: @unchecked Sendable {
     /// overwritten whenever AppModel pushes a fresh snapshot.
     private var localState = SessionState()
 
+    /// A client may fall this many bytes behind before it is disconnected.
+    /// `init` takes another value as `outputByteLimit`. Zero or less means a
+    /// client is disconnected as soon as its socket does not take a whole frame.
+    public static let defaultOutputByteLimit = 32 * 1_024 * 1_024
+    /// Most bytes written to one client per writable event, so a client with a
+    /// long backlog cannot hold the queue.
+    private static let outputDrainBudget = 64 * 1_024
+    private let outputByteLimit: Int
+    /// Clients `send` gave up on during a broadcast. They are removed once
+    /// the broadcast has reached everyone, and are sent nothing meanwhile.
+    private var droppedDuringBroadcast: [UUID] = []
+    /// Broadcasts in progress, counting one that is removing dropped clients.
+    private var broadcastDepth = 0
+
     public init(
         socketURL: URL = BridgeSocketLocation.defaultURL,
         antigravityHomeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         antigravityReplyPollDelays: [TimeInterval] = [0.15, 0.4, 0.8, 1.5, 3.0, 5.0],
-        onAntigravityReplyPoll: (@Sendable (Int) -> Void)? = nil
+        onAntigravityReplyPoll: (@Sendable (Int) -> Void)? = nil,
+        outputByteLimit: Int = BridgeServer.defaultOutputByteLimit
     ) {
         self.socketURL = socketURL
         self.antigravityHomeDirectory = antigravityHomeDirectory
         self.antigravityReplyPollDelays = antigravityReplyPollDelays
         self.onAntigravityReplyPoll = onAntigravityReplyPoll
+        self.outputByteLimit = max(0, outputByteLimit)
         queue.setSpecific(key: queueKey, value: ())
     }
 
@@ -217,7 +286,10 @@ public final class BridgeServer: @unchecked Sendable {
         pendingAntigravityReplies.removeAll()
 
         let activeConnections = Array(clients.values)
-        activeConnections.forEach { $0.readSource.cancel() }
+        activeConnections.forEach {
+            $0.writeSource?.cancel()
+            $0.readSource.cancel()
+        }
         clients.removeAll()
 
         for listener in listeners {
@@ -260,14 +332,13 @@ public final class BridgeServer: @unchecked Sendable {
         readSource.setEventHandler { [weak self] in
             self?.readAvailableData(from: clientID)
         }
-        readSource.setCancelHandler { [weak self] in
-            guard let self else {
-                return
-            }
-
-            if let client = self.clients[clientID] {
-                close(client.fileDescriptor)
-            } else {
+        // A write source may also be using this descriptor. Close it only
+        // after every source on it has been cancelled.
+        let sourceGroup = DispatchGroup()
+        sourceGroup.enter()
+        readSource.setCancelHandler { [queue] in
+            sourceGroup.leave()
+            sourceGroup.notify(queue: queue) {
                 close(fileDescriptor)
             }
         }
@@ -276,6 +347,7 @@ public final class BridgeServer: @unchecked Sendable {
             id: clientID,
             fileDescriptor: fileDescriptor,
             readSource: readSource,
+            sourceGroup: sourceGroup,
             role: nil
         )
         readSource.resume()
@@ -284,7 +356,7 @@ public final class BridgeServer: @unchecked Sendable {
     }
 
     private func readAvailableData(from clientID: UUID) {
-        guard var client = clients[clientID] else {
+        guard var client = clients[clientID], !client.hasReadEOF else {
             return
         }
 
@@ -308,6 +380,17 @@ public final class BridgeServer: @unchecked Sendable {
                             handle(command, from: clientID)
                         }
                     }
+
+                    // Handling a command can change this client (set its
+                    // role, queue a reply) or remove it. Reload it, so the
+                    // write-back below neither undoes that nor revives a
+                    // removed client. If it was removed, release whatever a
+                    // handler recorded it as owning after that.
+                    guard let current = clients[clientID] else {
+                        releaseInteractions(ownedBy: clientID)
+                        return
+                    }
+                    client = current
                 } catch {
                     removeClient(clientID)
                     return
@@ -317,7 +400,16 @@ public final class BridgeServer: @unchecked Sendable {
             }
 
             if bytesRead == 0 {
-                removeClient(clientID)
+                guard !client.output.isEmpty else {
+                    removeClient(clientID)
+                    return
+                }
+
+                // The client finished sending while replies are still queued.
+                // Stop reading and keep it until they are written.
+                client.hasReadEOF = true
+                clients[clientID] = client
+                client.readSource.cancel()
                 return
             }
 
@@ -3563,6 +3655,19 @@ public final class BridgeServer: @unchecked Sendable {
         return queue.sync { localState }
     }
 
+    /// Test-only accessor: how many clients are connected, and how many of
+    /// them the server is still reading from. Like the accessor above, it
+    /// reads directly when the caller is already on the bridge queue.
+    func clientCountsForTests() -> (connected: Int, reading: Int) {
+        let counts = { [self] in
+            (connected: clients.count, reading: clients.values.filter { !$0.readSource.isCancelled }.count)
+        }
+        if DispatchQueue.getSpecific(key: queueKey) != nil {
+            return counts()
+        }
+        return queue.sync(execute: counts)
+    }
+
     /// Clears all active subagents from the session.
     /// Called when the session's turn ends (`stop`, `stopFailure`, `sessionEnd`)
     /// to ensure no stale subagent indicators linger.
@@ -3933,26 +4038,163 @@ public final class BridgeServer: @unchecked Sendable {
         localState.session(id: id) != nil || localState.session(id: id) != nil
     }
 
+    /// Sends one envelope to one client without ever waiting for it to read.
+    ///
+    /// Bytes the socket does not take right away are queued for that client
+    /// and written when the socket is writable again. A client that falls
+    /// more than `outputByteLimit` behind is disconnected, so a client that
+    /// stops reading costs bounded memory and never delays anyone else (#777).
     private func send(_ envelope: BridgeEnvelope, to clientID: UUID) {
-        guard let client = clients[clientID] else {
+        guard let fileDescriptor = clients[clientID]?.fileDescriptor,
+              !droppedDuringBroadcast.contains(clientID) else {
             return
         }
 
-        do {
-            let data = try BridgeCodec.encodeLine(envelope)
-            try writeAll(data, to: client.fileDescriptor)
-        } catch {
-            removeClient(clientID)
+        // As before, a client is dropped if an envelope for it cannot be encoded.
+        guard let data = try? BridgeCodec.encodeLine(envelope) else {
+            drop(clientID)
+            return
         }
+
+        var unsent = data[...]
+
+        // Write directly only when nothing is queued, so frames stay in order.
+        if clients[clientID]?.output.isEmpty == true {
+            guard let written = writeWithoutWaiting(unsent, to: fileDescriptor) else {
+                drop(clientID)
+                return
+            }
+
+            unsent = unsent.dropFirst(written)
+            if unsent.isEmpty {
+                return
+            }
+        }
+
+        guard let queuedBytes = clients[clientID]?.output.byteCount,
+              unsent.count <= outputByteLimit - queuedBytes else {
+            drop(clientID)
+            return
+        }
+
+        clients[clientID]?.output.append(Data(unsent))
+        startWriteSourceIfNeeded(for: clientID)
+    }
+
+    /// Writes as much of `bytes` as the socket accepts right now. Returns the
+    /// number of bytes written, or `nil` if the connection has failed.
+    private func writeWithoutWaiting(_ bytes: Data, to fileDescriptor: Int32) -> Int? {
+        var written = 0
+
+        while written < bytes.count {
+            // Read `errno` right after the call, before anything can change it.
+            let (result, code) = bytes.withUnsafeBytes { rawBuffer -> (Int, Int32) in
+                guard let baseAddress = rawBuffer.baseAddress else {
+                    return (0, 0)
+                }
+                let result = Darwin.write(fileDescriptor, baseAddress + written, rawBuffer.count - written)
+                return (result, errno)
+            }
+
+            if result > 0 {
+                written += result
+                continue
+            }
+
+            if result == -1 && code == EINTR {
+                continue
+            }
+
+            if result == -1 && (code == EAGAIN || code == EWOULDBLOCK) {
+                break
+            }
+
+            return nil
+        }
+
+        return written
+    }
+
+    private func startWriteSourceIfNeeded(for clientID: UUID) {
+        guard let fileDescriptor = clients[clientID]?.fileDescriptor,
+              let sourceGroup = clients[clientID]?.sourceGroup,
+              clients[clientID]?.writeSource == nil else {
+            return
+        }
+
+        let source = DispatchSource.makeWriteSource(fileDescriptor: fileDescriptor, queue: queue)
+        sourceGroup.enter()
+        source.setEventHandler { [weak self] in
+            self?.drainOutput(for: clientID)
+        }
+        source.setCancelHandler {
+            sourceGroup.leave()
+        }
+        clients[clientID]?.writeSource = source
+        source.resume()
+    }
+
+    /// Runs when a backed-up client's socket is writable again.
+    private func drainOutput(for clientID: UUID) {
+        guard let fileDescriptor = clients[clientID]?.fileDescriptor else {
+            return
+        }
+
+        var budget = Self.outputDrainBudget
+        while budget > 0, let chunk = clients[clientID]?.output.nextChunk(limit: budget) {
+            guard let written = writeWithoutWaiting(chunk, to: fileDescriptor) else {
+                removeClient(clientID)
+                return
+            }
+
+            clients[clientID]?.output.consume(written)
+            budget -= written
+            if written < chunk.count {
+                // The socket is full again. Wait for the next writable event.
+                break
+            }
+        }
+
+        guard clients[clientID]?.output.isEmpty == true else {
+            return
+        }
+
+        if clients[clientID]?.hasReadEOF == true {
+            removeClient(clientID)
+            return
+        }
+
+        clients[clientID]?.writeSource?.cancel()
+        clients[clientID]?.writeSource = nil
     }
 
     private func broadcast(_ envelopes: [BridgeEnvelope]) {
         let clientIDs = Array(clients.keys)
 
+        broadcastDepth += 1
+        defer { broadcastDepth -= 1 }
         for clientID in clientIDs {
             for envelope in envelopes {
                 send(envelope, to: clientID)
             }
+        }
+
+        // Remove dropped clients only now. `removeClient` broadcasts events
+        // of its own, and they must reach every client after these. Only the
+        // outermost broadcast removes, so the stack stays flat however many
+        // clients were dropped.
+        while broadcastDepth == 1, !droppedDuringBroadcast.isEmpty {
+            removeClient(droppedDuringBroadcast.removeFirst())
+        }
+    }
+
+    /// Removes a client that `send` has given up on. During a broadcast the
+    /// removal waits until the broadcast has reached every client.
+    private func drop(_ clientID: UUID) {
+        if broadcastDepth == 0 {
+            removeClient(clientID)
+        } else {
+            droppedDuringBroadcast.append(clientID)
         }
     }
 
@@ -3961,6 +4203,15 @@ public final class BridgeServer: @unchecked Sendable {
             return
         }
 
+        releaseInteractions(ownedBy: clientID)
+        client.writeSource?.cancel()
+        client.readSource.cancel()
+    }
+
+    /// Resolves every approval and question `clientID` owns. The read loop
+    /// calls it again for a client removed while its commands were being
+    /// handled, because a handler can record that client as owner afterwards.
+    private func releaseInteractions(ownedBy clientID: UUID) {
         let pendingSessionIDs = pendingApprovals.compactMap { entry -> String? in
             let (sessionID, pendingApproval) = entry
             return pendingApproval.clientID == clientID ? sessionID : nil
@@ -4032,8 +4283,6 @@ public final class BridgeServer: @unchecked Sendable {
                 )
             )
         }
-
-        client.readSource.cancel()
     }
 }
 
