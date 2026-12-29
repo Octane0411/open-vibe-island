@@ -102,6 +102,7 @@ Think of it as an open-source [Vibe Island](https://vibeisland.app/) — **free,
 | **JetBrains IDEs** | Workspace | IDEA, WebStorm, PyCharm, GoLand, CLion, RubyMine, PhpStorm, Rider, RustRover |
 | **Warp** | Full | Precision tab jump via SQLite pane lookup + AX menu click |
 | **Conductor** | App | Detect via environment (`CONDUCTOR_SESSION_ID`); activate the Conductor app |
+| **T3 Code** | App | Detect via environment (`CLAUDE_CODE_ENTRYPOINT=t3-code`, `T3CODE_THREAD_ID`); activate the T3 Code app |
 
 ### Other Features
 
@@ -337,6 +338,7 @@ Developers who already live in the terminal and want a better way to work with c
 - **JetBrains IDEs** (IntelliJ IDEA, WebStorm, PyCharm, GoLand, CLion, RubyMine, PhpStorm, Rider, RustRover) — Workspace-level jump via IDE CLI launcher
 - **Warp** — Precision tab jump via SQLite pane lookup, pid-based sibling-tab disambiguation, and AX menu click
 - **Conductor** (conductor.build) — App-level jump: Conductor runs each agent as a headless, TTY-less subprocess, so its sessions are recognized via Conductor's environment (`CONDUCTOR_SESSION_ID` / `__CFBundleIdentifier`) rather than a terminal, and jump-back brings the Conductor app forward
+- **T3 Code** — App-level jump: T3 Code runs Claude Code and Codex as TTY-less subprocesses of its server, so its sessions are recognized via T3 Code's environment (`CLAUDE_CODE_ENTRYPOINT=t3-code` / `T3CODE_THREAD_ID` / `__CFBundleIdentifier`) rather than a terminal, and jump-back brings the T3 Code app forward
 
 ### UI & Display
 

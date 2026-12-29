@@ -126,6 +126,49 @@ struct CodexHooksTests {
         #expect(payload.warpPaneUUID == nil)
     }
 
+    @Test(arguments: [
+        ["T3CODE_THREAD_ID": "0b9c6f2e-4a51-4f63-9d1e-6a2f7d0c8e11"],
+        ["__CFBundleIdentifier": "com.t3tools.t3code"],
+        ["T3CODE_THREAD_ID": "0b9c6f2e-4a51-4f63-9d1e-6a2f7d0c8e11", "TERM_PROGRAM": "ghostty"],
+    ])
+    func codexWithRuntimeContextDetectsT3Code(environment: [String: String]) {
+        let payload = CodexHookPayload(
+            cwd: "/Users/u/project",
+            hookEventName: .sessionStart,
+            model: "gpt-5",
+            permissionMode: .default,
+            sessionID: "s1",
+            transcriptPath: nil
+        ).withRuntimeContext(
+            environment: environment,
+            currentTTYProvider: { nil },
+            terminalLocatorProvider: { _ in (sessionID: nil, tty: nil, title: nil) },
+            warpPaneResolver: { _ in nil }
+        )
+
+        #expect(payload.terminalApp == "T3 Code")
+        #expect(payload.defaultJumpTarget.terminalApp == "T3 Code")
+    }
+
+    @Test
+    func codexWithRuntimeContextIgnoresEmptyT3CodeMarker() {
+        let payload = CodexHookPayload(
+            cwd: "/Users/u/project",
+            hookEventName: .sessionStart,
+            model: "gpt-5",
+            permissionMode: .default,
+            sessionID: "s1",
+            transcriptPath: nil
+        ).withRuntimeContext(
+            environment: ["T3CODE_THREAD_ID": ""],
+            currentTTYProvider: { nil },
+            terminalLocatorProvider: { _ in (sessionID: nil, tty: nil, title: nil) },
+            warpPaneResolver: { _ in nil }
+        )
+
+        #expect(payload.terminalApp != "T3 Code")
+    }
+
     @Test(arguments: ["Codex", "Codex Desktop", "codex_work_desktop"])
     func codexWithRuntimeContextDetectsSanitizedCodexDesktopHost(originator: String) {
         let payload = CodexHookPayload(
