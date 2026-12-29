@@ -20,6 +20,8 @@ Blocking hook sources receive a `BridgeResponse` through `OpenIslandHooks` stdou
 
 **Fail-open principle**: if the bridge is unavailable, managed hook processes exit without writing to stdout and Pi-family extensions ignore socket errors, so the agent continues running unchanged.
 
+**Slow clients**: the bridge never waits for a client to read. Bytes a client's socket will not take are queued for that client and written when the socket is writable again. A client with more than 32 MiB waiting is disconnected, and a hook process disconnected this way fails open like any other. A client that has finished sending is kept until what is queued for it has been written. There is no time limit on that: it is removed earlier only if it passes the limit, closes, or the bridge stops.
+
 ## Skip Hooks For Delegated Control
 
 Set `OPEN_ISLAND_SKIP_HOOKS=1` on a child agent process when another local controller intentionally owns permission handling for that run. The hook CLI exits immediately without reading or forwarding the payload, so the agent continues without Open Island UI intervention.
